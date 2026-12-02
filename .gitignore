@@ -1,0 +1,74 @@
+# =============================================================================
+# PureCloud (com.cloudglass.app) Git 忽略规则 (.gitignore)
+# =============================================================================
+
+# --- 构建产物、依赖与缓存 ---
+node_modules/
+dist/
+target/
+build/
+src-tauri/target/
+src-tauri/gen/android/build/
+src-tauri/gen/android/app/build/
+src-tauri/gen/android/buildSrc/.gradle/
+src-tauri/gen/android/buildSrc/build/
+**/.gradle/
+**/.kotlin/
+**/.cxx/
+.cache/
+.tmp/
+
+# --- 自动拉取或交叉编译生成的嵌入二进制（由 scripts/fetch-openlist.ps1 与 build-tsbridge.ps1 产出） ---
+src-tauri/binaries/*.exe
+src-tauri/binaries/android/
+src-tauri/gen/android/app/src/main/jniLibs/
+
+# --- 运行态数据、网盘挂载数据库与发布产物（仅保留 Release/*.md 公开文档） ---
+/data/
+/Release/*
+!/Release/*.md
+
+# --- 私钥、签名证书、加密凭据、Cookie/Token 与运行态数据库（全局红线） ---
+**/*.cgvault
+**/*.jks
+**/*.keystore
+**/*.p12
+**/*.pfx
+**/*.pem
+**/*.key
+**/*.cer
+**/*.crt
+**/*.der
+**/*.lineage
+**/*.dpapi
+**/*.vault.enc
+**/key.properties
+**/keystore.properties
+**/local.properties
+**/deepseek.key
+**/cloudglass_config.json
+**/companion_bridge.json
+**/cookies.txt
+**/cookies.json
+.env
+.env.*
+!.env.example
+**/*.db
+**/*.db-shm
+**/*.db-wal
+**/*.sqlite
+**/*.sqlite3
+**/*.apk
+**/*.aab
+**/*.msi
+
+# --- 日志与操作系统/IDE 噪音 ---
+*.log
+.DS_Store
+Thumbs.db
+Desktop.ini
+.idea/
+*.iml
+
+# --- 显式放行 Gradle Wrapper ---
+!**/gradle/wrapper/gradle-wrapper.jar

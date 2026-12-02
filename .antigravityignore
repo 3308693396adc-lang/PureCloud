@@ -1,0 +1,75 @@
+﻿# =============================================================================
+# PureCloud Antigravity 索引规则 (.antigravityignore)
+# =============================================================================
+
+# --- 依赖与虚拟环境 ---
+node_modules/
+.venv/
+venv/
+__pycache__/
+.pnpm-store/
+
+# --- 构建产物 ---
+target/
+dist/
+build/
+out/
+.next/
+.nuxt/
+.tauri/
+src-tauri/target/
+src-tauri/gen/android/build/
+src-tauri/gen/android/app/build/
+src-tauri/gen/android/.gradle/
+src-tauri/gen/android/buildSrc/.gradle/
+src-tauri/gen/android/buildSrc/build/
+ios/Pods/
+
+# --- 锁文件与压缩资源 ---
+Cargo.lock
+package-lock.json
+pnpm-lock.yaml
+yarn.lock
+*.map
+*.min.js
+*.min.css
+
+# --- 大体积数据、二进制、运行态与敏感材料 ---
+.cache/
+.tmp/
+.kotlin/
+/Release/*
+!/Release/*.md
+/data/
+src-tauri/binaries/
+src-tauri/gen/android/app/src/main/jniLibs/
+*.log
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.wav
+*.mp3
+*.mp4
+*.pdf
+*.zip
+*.tar
+*.tar.gz
+*.7z
+*.exe
+*.dll
+*.so
+*.apk
+*.aab
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.lineage
+*.dpapi
+*.vault.enc
+key.properties
+keystore.properties
+cloudglass_config.json
+companion_bridge.json

@@ -1,0 +1,801 @@
+@import "tailwindcss";
+
+:root {
+  --cg-canvas: #EDF2FC;
+  --cg-canvas-deep: #E5EDFA;
+  --cg-bg-pure: #FFFFFF;
+  --cg-bg-porcelain: #F3F7FE;
+  --cg-bg-subtle: #E8EFFB;
+  --cg-border: rgba(36, 58, 110, 0.082);
+  --cg-border-strong: rgba(36, 58, 110, 0.145);
+  --cg-ink: #09090B;
+  --cg-ink-rgb: 9 9 11;
+  --cg-on-ink: #FFFFFF;
+}
+
+@layer base {
+  * {
+    box-sizing: border-box;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button,
+  a,
+  label,
+  select,
+  summary,
+  [role="button"] {
+    touch-action: manipulation;
+    cursor: pointer;
+  }
+
+  button:disabled {
+    cursor: not-allowed;
+  }
+
+  input,
+  textarea,
+  pre,
+  code {
+    user-select: text;
+    touch-action: manipulation;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: var(--cg-canvas);
+    color: var(--cg-ink);
+    font-family:
+      "Inter", "SF Pro Display", "SF Pro Text", -apple-system, BlinkMacSystemFont,
+      "PingFang SC", "HarmonyOS Sans SC", "Segoe UI Variable Text",
+      "Microsoft YaHei UI", sans-serif;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11", "ss01";
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+}
+
+/* ============================================================================
+   PureCloud Glacial Mist Optical Glass Design System (v3)
+   - 空间架构：清透冰雾蓝紫微光底幕 (#EDF2FC ~ #F4F7FD) + 高亮纯白圆角微晶浮卡
+   - 性能铁律：绝对零 backdrop-filter 高斯模糊，120Hz 纯 GPU 合成满帧运行
+   - 光学质感：纯白镜面顶棱内高光 (Specular Rim) + 柔和冷蓝紫物理漫射投影
+   - 动态墨色：全站焦点、徽标、主交互面由 --cg-ink / --cg-ink-rgb 实时驱动
+   ============================================================================ */
+
+.cg-canvas-bg {
+  background: linear-gradient(
+    162deg,
+    #EEF1FD 0%,
+    #E9EFFC 34%,
+    #EEF5FE 68%,
+    #F4F7FC 100%
+  );
+}
+
+.cg-bg-base {
+  background-color: #FFFFFF;
+}
+
+.cg-rail-bg {
+  background-color: transparent;
+}
+
+/* 移动端直接通透承接冰雾蓝紫渐变底幕；桌面端呈现轻透柔白微晶悬浮主舞台 */
+.cg-floating-stage {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+
+@media (min-width: 1024px) {
+  .cg-floating-stage {
+    background: linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.72) 0%,
+      rgba(252, 253, 255, 0.82) 100%
+    );
+    border: 1px solid rgba(255, 255, 255, 0.86);
+    box-shadow:
+      0 1px 2px rgba(44, 72, 138, 0.04),
+      0 18px 46px -16px rgba(44, 72, 138, 0.12),
+      inset 0 1px 0 #FFFFFF;
+  }
+}
+
+/* 等宽对齐数字（文件大小、日期、进度、速率） */
+.cg-num {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 动态主色（Ink）文字与精细透明度阶梯 */
+.cg-text {
+  color: var(--cg-ink);
+}
+
+.cg-text-strong {
+  color: rgb(var(--cg-ink-rgb) / 0.84);
+}
+
+.cg-text-muted {
+  color: rgb(var(--cg-ink-rgb) / 0.56);
+}
+
+.cg-text-subtle {
+  color: rgb(var(--cg-ink-rgb) / 0.38);
+}
+
+.cg-divider {
+  border-color: var(--cg-border);
+}
+
+.cg-ink-badge {
+  background: linear-gradient(
+    180deg,
+    rgb(var(--cg-ink-rgb) / 0.92) 0%,
+    var(--cg-ink) 100%
+  );
+  color: var(--cg-on-ink);
+  box-shadow:
+    0 1px 2px rgb(var(--cg-ink-rgb) / 0.2),
+    inset 0 1px 0 rgba(255, 255, 255, 0.2);
+}
+
+.cg-ink-tint {
+  background-color: rgb(var(--cg-ink-rgb) / 0.055);
+  color: var(--cg-ink);
+}
+
+.cg-ink-tint-strong {
+  background-color: rgb(var(--cg-ink-rgb) / 0.105);
+  color: var(--cg-ink);
+}
+
+/* 模态框/抽屉光学暗调遮罩（零模糊、零残影） */
+.cg-overlay {
+  background-color: rgba(20, 32, 64, 0.28);
+}
+
+.cg-overlay-drawer {
+  background-color: rgba(20, 32, 64, 0.26);
+}
+
+/* 120Hz 零延迟干脆触控反馈（仅动画 GPU transform / opacity，无多余回弹发涩） */
+.cg-tap {
+  transform: translate3d(0, 0, 0);
+  transition:
+    transform 170ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 90ms linear,
+    background-color 110ms ease,
+    border-color 110ms ease;
+}
+
+.cg-tap:active:not(:disabled) {
+  transform: translate3d(0, 0, 0) scale(0.968);
+  transition-duration: 60ms;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cg-gpu-layer {
+  transform: translate3d(0, 0, 0);
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+/* 1. 精密微晶凸透镜表面（分段滑块激活态、悬浮胶囊钮、高亮卡片） */
+.liquid-glass {
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.98) 0%,
+    rgba(249, 251, 255, 0.92) 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  box-shadow:
+    0 1px 2px rgba(44, 72, 138, 0.06),
+    0 8px 22px -6px rgba(44, 72, 138, 0.115),
+    0 0 0 1px rgba(44, 72, 138, 0.055),
+    inset 0 1px 0 #FFFFFF;
+}
+
+/* 2. CNC 精雕冰雾内凹导轨槽（分段切换器底槽、筛选拨盘底槽） */
+.liquid-pill-track {
+  background-color: rgba(226, 234, 250, 0.72);
+  border: 1px solid rgba(44, 72, 138, 0.065);
+  box-shadow:
+    inset 0 1.5px 2.5px rgba(44, 72, 138, 0.055),
+    0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+/* 3. 高亮纯白微晶主容器面（首页区块、文件表格容器、设置模块外框） */
+.liquid-surface {
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.96) 0%,
+    rgba(252, 253, 255, 0.91) 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  box-shadow:
+    0 1px 2px rgba(44, 72, 138, 0.04),
+    0 12px 30px -12px rgba(44, 72, 138, 0.11),
+    0 0 0 1px rgba(44, 72, 138, 0.055),
+    inset 0 1px 0 #FFFFFF;
+}
+
+/* 4. 高层悬浮水晶模态窗（模态框、侧抽屉、右键菜单、Action Sheet、灵动岛） */
+.liquid-glass-elevated {
+  background: linear-gradient(180deg, #FFFFFF 0%, #F9FBFF 100%);
+  border: 1px solid rgba(255, 255, 255, 0.95);
+  box-shadow:
+    0 28px 70px -16px rgba(36, 62, 124, 0.22),
+    0 10px 24px -8px rgba(44, 72, 138, 0.11),
+    0 0 0 1px rgba(44, 72, 138, 0.075),
+    inset 0 1px 0 #FFFFFF;
+}
+
+/* 5. 分组底衬卡、输入凹槽、立体图标透镜座 */
+.cg-card {
+  background-color: rgba(255, 255, 255, 0.82);
+  border: 1px solid rgba(44, 72, 138, 0.075);
+  box-shadow:
+    0 2px 10px -4px rgba(44, 72, 138, 0.065),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+.cg-card-white {
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.98) 0%,
+    rgba(250, 252, 255, 0.92) 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  box-shadow:
+    0 1px 2px rgba(44, 72, 138, 0.045),
+    0 6px 16px -6px rgba(44, 72, 138, 0.085),
+    0 0 0 1px rgba(44, 72, 138, 0.055),
+    inset 0 1px 0 #FFFFFF;
+}
+
+.cg-well {
+  background-color: rgba(240, 245, 254, 0.88);
+  border: 1px solid rgba(44, 72, 138, 0.09);
+  box-shadow:
+    inset 0 1px 2px rgba(44, 72, 138, 0.04),
+    0 1px 0 rgba(255, 255, 255, 0.85);
+  color: var(--cg-ink);
+  transition:
+    background-color 130ms ease,
+    border-color 130ms ease;
+}
+
+.cg-well::placeholder {
+  color: rgb(var(--cg-ink-rgb) / 0.38);
+}
+
+.cg-well:focus {
+  background-color: #FFFFFF;
+  border-color: rgb(var(--cg-ink-rgb) / 0.34);
+  box-shadow:
+    0 0 0 3.5px rgb(var(--cg-ink-rgb) / 0.075),
+    0 1px 2px rgba(44, 72, 138, 0.04);
+  outline: none;
+}
+
+.cg-icon-lens {
+  background: linear-gradient(180deg, #FFFFFF 0%, #EFF4FD 100%);
+  border: 1px solid rgba(44, 72, 138, 0.085);
+  box-shadow:
+    0 2px 5px -1px rgba(44, 72, 138, 0.065),
+    inset 0 1px 0 #FFFFFF;
+  color: var(--cg-ink);
+}
+
+/* 主按钮：高定黑曜石/动态主色光学立面按钮 */
+.cg-btn-primary {
+  background-color: var(--cg-ink);
+  background-image: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.14) 0%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  color: var(--cg-on-ink);
+  border: 1px solid var(--cg-ink);
+  box-shadow:
+    0 1px 2px rgb(var(--cg-ink-rgb) / 0.22),
+    0 8px 18px -6px rgb(var(--cg-ink-rgb) / 0.32),
+    inset 0 1px 0 rgba(255, 255, 255, 0.24);
+  transform: translate3d(0, 0, 0);
+  transition:
+    transform 170ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 100ms linear;
+}
+
+.cg-btn-primary:hover:not(:disabled) {
+  opacity: 0.92;
+}
+
+.cg-btn-primary:active:not(:disabled) {
+  transform: translate3d(0, 0, 0) scale(0.965);
+  transition-duration: 60ms;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 次级按钮：清透白瓷立体微晶按钮 */
+.cg-btn-secondary {
+  background: linear-gradient(180deg, #FFFFFF 0%, #F7FAFF 100%);
+  color: var(--cg-ink);
+  border: 1px solid rgba(44, 72, 138, 0.11);
+  box-shadow:
+    0 1px 2px rgba(44, 72, 138, 0.055),
+    0 3px 8px -4px rgba(44, 72, 138, 0.06),
+    inset 0 1px 0 #FFFFFF;
+  transform: translate3d(0, 0, 0);
+  transition:
+    transform 170ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 110ms ease,
+    border-color 110ms ease;
+}
+
+.cg-btn-secondary:hover:not(:disabled) {
+  background: #FFFFFF;
+  border-color: rgba(44, 72, 138, 0.2);
+}
+
+.cg-btn-secondary:active:not(:disabled) {
+  transform: translate3d(0, 0, 0) scale(0.965);
+  transition-duration: 60ms;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 幽灵按钮：顶栏 / 侧栏 / 行内轻交互 */
+.cg-btn-ghost {
+  background-color: transparent;
+  color: rgb(var(--cg-ink-rgb) / 0.66);
+  border: 1px solid transparent;
+  transform: translate3d(0, 0, 0);
+  transition:
+    transform 170ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 110ms ease,
+    color 110ms ease;
+}
+
+.cg-btn-ghost:hover:not(:disabled) {
+  background-color: rgba(44, 72, 138, 0.065);
+  color: var(--cg-ink);
+}
+
+.cg-btn-ghost:active:not(:disabled) {
+  transform: translate3d(0, 0, 0) scale(0.955);
+  transition-duration: 60ms;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 6. 120Hz 文件列表行与拍立得画廊卡（CSS contain 严格渲染隔离 + 零 box-shadow 动画） */
+.cg-file-row {
+  contain: layout style paint;
+  transform: translate3d(0, 0, 0);
+  transition:
+    transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 90ms ease;
+}
+
+.cg-file-row:hover {
+  background-color: rgba(232, 240, 254, 0.52);
+}
+
+.cg-file-row:active {
+  transform: translate3d(0, 0, 0) scale(0.988);
+  background-color: rgba(220, 232, 252, 0.72);
+  transition-duration: 55ms;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cg-file-card {
+  contain: layout style paint;
+  transform: translate3d(0, 0, 0);
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.98) 0%,
+    rgba(250, 252, 255, 0.94) 100%
+  );
+  border: 1px solid rgba(44, 72, 138, 0.082);
+  box-shadow:
+    0 2px 5px rgba(44, 72, 138, 0.04),
+    0 8px 20px -10px rgba(44, 72, 138, 0.085),
+    inset 0 1px 0 #FFFFFF;
+  transition:
+    transform 170ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 110ms ease;
+}
+
+.cg-file-card:hover {
+  border-color: rgb(var(--cg-ink-rgb) / 0.2);
+}
+
+.cg-file-card:active {
+  transform: translate3d(0, 0, 0) scale(0.972);
+  transition-duration: 60ms;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 云盘空间 Bento 雕塑卡片（根目录总览） */
+.cg-drive-tile {
+  background: linear-gradient(180deg, #FFFFFF 0%, #F9FBFF 100%);
+  border: 1px solid rgba(44, 72, 138, 0.088);
+  box-shadow:
+    0 2px 5px rgba(44, 72, 138, 0.035),
+    0 12px 26px -12px rgba(44, 72, 138, 0.1),
+    inset 0 1px 0 #FFFFFF;
+  transform: translate3d(0, 0, 0);
+  transition:
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 120ms ease;
+}
+
+.cg-drive-tile:hover {
+  transform: translate3d(0, -1.5px, 0);
+  border-color: rgb(var(--cg-ink-rgb) / 0.22);
+}
+
+.cg-drive-tile:active {
+  transform: translate3d(0, 0, 0) scale(0.972);
+  transition-duration: 60ms;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 顶缘静态光学折射高光线 */
+.liquid-refract-rim {
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0) 0%,
+    rgb(var(--cg-ink-rgb) / 0.1) 50%,
+    rgba(255, 255, 255, 0) 100%
+  );
+}
+
+/* ============================================================================
+   Dynamic Transfer Capsule（底部跨盘中转灵动岛 · 与 --cg-ink 完整联动）
+   ============================================================================ */
+.cg-light-dock {
+  background: linear-gradient(180deg, #FFFFFF 0%, #F9FBFF 100%);
+  color: var(--cg-ink);
+  border: 1px solid rgba(255, 255, 255, 0.94);
+  box-shadow:
+    0 22px 54px -12px rgba(36, 62, 124, 0.2),
+    0 6px 16px -4px rgba(44, 72, 138, 0.095),
+    0 0 0 1px rgba(44, 72, 138, 0.08),
+    inset 0 1px 0 #FFFFFF;
+}
+
+.cg-light-well {
+  background-color: #EAF0FA;
+  border: 1px solid rgba(44, 72, 138, 0.07);
+  box-shadow: inset 0 1px 2px rgba(44, 72, 138, 0.04);
+}
+
+.cg-light-card {
+  background-color: #F4F7FE;
+  border: 1px solid rgba(44, 72, 138, 0.075);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+
+.cg-light-thumb {
+  background-color: #FFFFFF;
+  border: 1px solid rgba(44, 72, 138, 0.08);
+  box-shadow:
+    0 1px 3px rgba(44, 72, 138, 0.09),
+    0 1px 1px rgba(44, 72, 138, 0.045),
+    inset 0 1px 0 #FFFFFF;
+}
+
+@keyframes cgChromaticShimmer {
+  0% {
+    transform: translate3d(-35%, 0, 0);
+  }
+  50% {
+    transform: translate3d(35%, 0, 0);
+  }
+  100% {
+    transform: translate3d(-35%, 0, 0);
+  }
+}
+
+.cg-light-chromatic-line {
+  background: linear-gradient(
+    90deg,
+    rgba(56, 189, 248, 0) 0%,
+    rgba(56, 189, 248, 0.55) 24%,
+    rgba(99, 102, 241, 0.58) 50%,
+    rgba(244, 114, 182, 0.48) 76%,
+    rgba(56, 189, 248, 0) 100%
+  );
+  animation: cgChromaticShimmer 2.4s ease-in-out infinite;
+}
+
+/* 隐藏横向滑动条 */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* 极简微透细滚动条 */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(44, 72, 138, 0.16);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(44, 72, 138, 0.28);
+}
+
+/* 7. 真全屏视频沉浸暗场容器 */
+.cg-video-fullscreen-stage {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100dvh;
+  z-index: 110;
+  background-color: #000000;
+  touch-action: manipulation;
+}
+
+/* ============================================================================
+   8. PDF 高清文本选择层 (TextLayer) 与页内搜索高亮
+   ============================================================================ */
+.cg-pdf-text-layer {
+  user-select: text;
+  -webkit-user-select: text;
+  line-height: 1;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+}
+
+.cg-pdf-text-layer :is(span, br) {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.cg-pdf-text-layer ::selection {
+  background: rgb(var(--cg-ink-rgb) / 0.22);
+  color: transparent;
+}
+
+.cg-pdf-text-layer mark.cg-pdf-match {
+  background-color: rgba(250, 204, 21, 0.45);
+  color: transparent;
+  border-radius: 2px;
+  padding: 0;
+}
+
+.cg-pdf-text-layer mark.cg-pdf-match-active {
+  background-color: rgba(249, 115, 22, 0.56);
+  box-shadow: 0 0 0 1px rgba(234, 88, 12, 0.65);
+}
+
+/* ============================================================================
+   9. Word 高保真纸张阅读器 (docx-preview) & 富文本编辑画布 (TipTap)
+   ============================================================================ */
+.cg-docx-preview-host,
+.cg-docx-preview-host * {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.cg-docx-preview-host .docx-wrapper {
+  background: transparent !important;
+  padding: 16px 8px 36px !important;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 20px;
+}
+
+.cg-docx-preview-host .docx-wrapper > section.docx {
+  background: #ffffff !important;
+  box-shadow:
+    0 10px 30px -10px rgba(36, 62, 124, 0.16),
+    0 0 0 1px rgba(15, 23, 42, 0.07) !important;
+  border-radius: 10px;
+  margin-bottom: 0 !important;
+  max-width: 100%;
+}
+
+.cg-docx-preview-host mark.cg-word-match {
+  background-color: rgba(250, 204, 21, 0.48);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 1px;
+}
+
+.cg-docx-preview-host mark.cg-word-match-active {
+  background-color: rgba(249, 115, 22, 0.62);
+  color: #111827;
+  box-shadow: 0 0 0 1px rgba(234, 88, 12, 0.65);
+}
+
+/* TipTap Word A4 仿真文档编辑排版规范 */
+.cg-word-editor-prose,
+.cg-word-editor-prose * {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.cg-word-editor-prose {
+  outline: none;
+  color: #18181b;
+  font-size: 15px;
+  line-height: 1.8;
+  word-break: break-word;
+}
+
+.cg-word-editor-prose > *:first-child {
+  margin-top: 0;
+}
+
+.cg-word-editor-prose p {
+  margin: 0.45em 0;
+}
+
+.cg-word-editor-prose p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  color: rgba(9, 9, 11, 0.32);
+  pointer-events: none;
+  height: 0;
+}
+
+.cg-word-editor-prose h1 {
+  font-size: 1.85em;
+  font-weight: 700;
+  line-height: 1.32;
+  margin: 0.9em 0 0.45em;
+  color: #09090b;
+}
+
+.cg-word-editor-prose h2 {
+  font-size: 1.45em;
+  font-weight: 700;
+  line-height: 1.38;
+  margin: 0.85em 0 0.4em;
+  color: #111827;
+}
+
+.cg-word-editor-prose h3 {
+  font-size: 1.2em;
+  font-weight: 600;
+  line-height: 1.45;
+  margin: 0.75em 0 0.35em;
+  color: #1f2937;
+}
+
+.cg-word-editor-prose h4 {
+  font-size: 1.06em;
+  font-weight: 600;
+  margin: 0.65em 0 0.3em;
+}
+
+.cg-word-editor-prose ul {
+  list-style-type: disc;
+  padding-left: 1.65em;
+  margin: 0.5em 0;
+}
+
+.cg-word-editor-prose ol {
+  list-style-type: decimal;
+  padding-left: 1.65em;
+  margin: 0.5em 0;
+}
+
+.cg-word-editor-prose li > p {
+  margin: 0.2em 0;
+}
+
+.cg-word-editor-prose blockquote {
+  border-left: 3px solid rgb(var(--cg-ink-rgb) / 0.32);
+  background: rgba(241, 245, 253, 0.65);
+  padding: 0.55em 1em;
+  margin: 0.75em 0;
+  border-radius: 0 10px 10px 0;
+  color: #3f3f46;
+}
+
+.cg-word-editor-prose pre {
+  background: #f4f6fb;
+  border: 1px solid rgba(44, 72, 138, 0.12);
+  border-radius: 10px;
+  padding: 0.85em 1em;
+  margin: 0.75em 0;
+  overflow-x: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.88em;
+}
+
+.cg-word-editor-prose code {
+  background: rgba(44, 72, 138, 0.075);
+  border-radius: 4px;
+  padding: 0.1em 0.35em;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.9em;
+}
+
+.cg-word-editor-prose pre code {
+  background: transparent;
+  padding: 0;
+}
+
+.cg-word-editor-prose hr {
+  border: 0;
+  border-top: 1px solid rgba(44, 72, 138, 0.16);
+  margin: 1.25em 0;
+}
+
+.cg-word-editor-prose a {
+  color: #2563eb;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.cg-word-editor-prose img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+  margin: 0.6em auto;
+  display: block;
+}
+
+.cg-word-editor-prose table {
+  border-collapse: collapse;
+  table-layout: auto;
+  width: 100%;
+  margin: 0.9em 0;
+  overflow: hidden;
+}
+
+.cg-word-editor-prose th,
+.cg-word-editor-prose td {
+  border: 1px solid #cbd5e1;
+  padding: 0.48em 0.7em;
+  vertical-align: top;
+  min-width: 64px;
+  position: relative;
+}
+
+.cg-word-editor-prose th {
+  background-color: #f1f5f9;
+  font-weight: 600;
+  text-align: left;
+}
+
+.cg-word-editor-prose .selectedCell::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: rgba(59, 130, 246, 0.12);
+  pointer-events: none;
+}

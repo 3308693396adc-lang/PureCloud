@@ -1,0 +1,12 @@
+{
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "CloudGlass",
+        "url": "index.html",
+        "backgroundColor": "#040914"
+      }
+    ]
+  }
+}

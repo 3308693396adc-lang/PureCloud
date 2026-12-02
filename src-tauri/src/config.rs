@@ -1,0 +1,509 @@
+use rand::{distributions::Alphanumeric, Rng};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ProxyMode {
+    /// 自动读取 Windows 注册表系统代理（默认）
+    Auto,
+    /// 使用用户在设置中填写的手动代理
+    Manual,
+    /// 强制全部直连（不注入 HTTP_PROXY）
+    Direct,
+}
+
+impl Default for ProxyMode {
+    fn default() -> Self {
+        Self::Auto
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ConflictPolicy {
+    Rename,
+    Skip,
+    Overwrite,
+}
+
+impl Default for ConflictPolicy {
+    fn default() -> Self {
+        Self::Rename
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum StartupBehavior {
+    /// 启动时自动打开上次退出前浏览的目录（若目标网盘待机则优雅回退 `/`）
+    Last,
+    /// 每次启动固定回到 `/` 全部网盘首页
+    Home,
+    /// 每次启动打开用户指定的常用目录（如 `/quark`）
+    Custom,
+}
+
+impl Default for StartupBehavior {
+    fn default() -> Self {
+        Self::Last
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum FileSortBy {
+    Name,
+    Size,
+    Modified,
+}
+
+impl Default for FileSortBy {
+    fn default() -> Self {
+        Self::Name
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum FileSortOrder {
+    Asc,
+    Desc,
+}
+
+impl Default for FileSortOrder {
+    fn default() -> Self {
+        Self::Asc
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UserPreferencesDto {
+    #[serde(default)]
+    pub default_conflict_policy: ConflictPolicy,
+    #[serde(default)]
+    pub auto_clear_completed: bool,
+    #[serde(default = "default_transfer_concurrency")]
+    pub transfer_concurrency: usize,
+    #[serde(default)]
+    pub startup_behavior: StartupBehavior,
+    #[serde(default = "default_startup_custom_path")]
+    pub startup_custom_path: String,
+    #[serde(default = "default_root_path")]
+    pub last_browsed_path: String,
+    #[serde(default)]
+    pub file_sort_by: FileSortBy,
+    #[serde(default)]
+    pub file_sort_order: FileSortOrder,
+    #[serde(default = "default_video_quality")]
+    pub default_video_quality: String,
+    #[serde(default)]
+    pub default_video_dir: String,
+    #[serde(default)]
+    pub default_save_companion_meta: bool,
+    #[serde(default)]
+    pub hidden_drive_mounts: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CloudGlassConfig {
+    #[serde(default)]
+    pub proxy_mode: ProxyMode,
+    #[serde(default)]
+    pub manual_proxy: String,
+    #[serde(default = "default_preferred_port")]
+    pub preferred_port: u16,
+    #[serde(default = "generate_admin_secret")]
+    pub openlist_admin_password: String,
+    #[serde(default)]
+    pub cached_admin_token: String,
+    /// 全局外观主色 / 文字图标颜色（HEX `#RRGGBB`，默认纯正曜石黑 `#09090B`，固定纯白亮色基底）
+    #[serde(default = "default_ink_color")]
+    pub ink_color: String,
+    /// 跨网盘流式传输并发数上限（1..=8，默认 3）
+    #[serde(default = "default_transfer_concurrency")]
+    pub transfer_concurrency: usize,
+    /// Windows 关闭主窗口时最小化到系统托盘，保持本地网盘与 Recording 桥接常驻（默认开启）
+    #[serde(default = "default_true")]
+    pub close_to_tray: bool,
+    /// Android 退出界面后保持跨应用本地服务常驻，供同设备 Recording 随时读写与流播放（默认开启）
+    #[serde(default = "default_true")]
+    pub keep_alive_background: bool,
+    /// 全局默认同名文件冲突策略
+    #[serde(default)]
+    pub default_conflict_policy: ConflictPolicy,
+    /// 传输任务完成后自动从队列清理已完成项（延迟 1.2s 保留目录刷新与视觉反馈）
+    #[serde(default)]
+    pub auto_clear_completed: bool,
+    /// 启动默认打开目录策略
+    #[serde(default)]
+    pub startup_behavior: StartupBehavior,
+    /// 自定义启动目录（当 `startup_behavior == Custom` 时生效）
+    #[serde(default = "default_startup_custom_path")]
+    pub startup_custom_path: String,
+    /// 上次浏览的网盘目录
+    #[serde(default = "default_root_path")]
+    pub last_browsed_path: String,
+    /// 文件列表排序依据
+    #[serde(default)]
+    pub file_sort_by: FileSortBy,
+    /// 文件列表排序方向
+    #[serde(default)]
+    pub file_sort_order: FileSortOrder,
+    /// 视频流式入盘默认清晰度（`best` / `1080` / `720` / `480` / `360`）
+    #[serde(default = "default_video_quality")]
+    pub default_video_quality: String,
+    /// 视频流式入盘默认目标目录（空字符串表示跟随智能推荐/当前目录）
+    #[serde(default)]
+    pub default_video_dir: String,
+    /// 视频流式入盘默认是否勾选伴随字幕与章节时间轴元数据
+    #[serde(default)]
+    pub default_save_companion_meta: bool,
+    /// 在主页顶栏与根目录列表中隐藏的网盘挂载路径（如 `["/baidu"]`），后台保持挂载与登录态供链接解析转存
+    #[serde(default)]
+    pub hidden_drive_mounts: Vec<String>,
+    /// 本机 Local 驱动根目录（桌面端兼容旧单目录，Android 默认 `/storage/emulated/0`）
+    #[serde(default)]
+    pub local_root_path: String,
+    /// 桌面端本机多盘符 / 多文件夹挂载列表（统一挂载至 `/local/*` 下，实现“此电脑”多盘与任意文件夹共存）
+    #[serde(default)]
+    pub local_mounts: Vec<LocalMountEntry>,
+    /// 远程电脑（Tailscale）挂载配置（挂载点 `/computer`）
+    #[serde(default)]
+    pub computer_remote: ComputerRemoteConfig,
+    /// Windows 桌面端共享给手机 Tailscale 访问的设置
+    #[serde(default)]
+    pub desktop_tailscale_share: DesktopTailscaleShareConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct LocalMountEntry {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub mount_path: String,
+    #[serde(default)]
+    pub local_path: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ComputerRemoteConfig {
+    #[serde(default)]
+    pub host: String,
+    #[serde(default = "default_preferred_port")]
+    pub port: u16,
+    /// `"openlist"` (AList V3 / OpenList) 或 `"webdav"`
+    #[serde(default = "default_computer_protocol")]
+    pub protocol: String,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub password: String,
+    #[serde(default)]
+    pub token: String,
+    #[serde(default = "default_computer_root_path")]
+    pub root_folder_path: String,
+    /// Android 端是否启用 APK 内嵌用户态 Tailscale 引擎（不占系统 VPN 槽位，不开 Tailscale App 即可穿透连电脑）
+    #[serde(default = "default_use_embedded_tailscale")]
+    pub use_embedded_tailscale: bool,
+    /// 内嵌 Tailscale 节点主机名
+    #[serde(default = "default_embedded_ts_hostname")]
+    pub embedded_ts_hostname: String,
+}
+
+impl Default for ComputerRemoteConfig {
+    fn default() -> Self {
+        Self {
+            host: String::new(),
+            port: default_preferred_port(),
+            protocol: default_computer_protocol(),
+            username: String::new(),
+            password: String::new(),
+            token: String::new(),
+            root_folder_path: default_computer_root_path(),
+            use_embedded_tailscale: default_use_embedded_tailscale(),
+            embedded_ts_hostname: default_embedded_ts_hostname(),
+        }
+    }
+}
+
+fn default_use_embedded_tailscale() -> bool {
+    cfg!(target_os = "android")
+}
+
+fn default_embedded_ts_hostname() -> String {
+    "cloudglass-mobile".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct DesktopSharedFolder {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub mount_path: String,
+    #[serde(default)]
+    pub local_path: String,
+    #[serde(default)]
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct DesktopTailscaleShareConfig {
+    #[serde(default)]
+    pub allow_remote_access: bool,
+    #[serde(default)]
+    pub preferred_listen_ip: String,
+    #[serde(default)]
+    pub shared_folders: Vec<DesktopSharedFolder>,
+}
+
+fn default_computer_protocol() -> String {
+    "openlist".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_preferred_port() -> u16 {
+    5244
+}
+
+fn default_startup_custom_path() -> String {
+    "/quark".to_string()
+}
+
+fn default_root_path() -> String {
+    "/".to_string()
+}
+
+fn default_computer_root_path() -> String {
+    "/local".to_string()
+}
+
+pub fn default_video_quality() -> String {
+    "1080".to_string()
+}
+
+pub fn sanitize_video_quality(raw: &str) -> String {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    match trimmed.as_str() {
+        "best" | "1080" | "720" | "480" | "360" => trimmed,
+        _ => default_video_quality(),
+    }
+}
+
+pub fn sanitize_pref_cloud_path(raw: &str, allow_empty: bool) -> String {
+    let trimmed = raw.trim().replace('\\', "/");
+    if trimmed.is_empty() {
+        return if allow_empty {
+            String::new()
+        } else {
+            "/".to_string()
+        };
+    }
+    let mut parts = Vec::new();
+    for seg in trimmed.split('/') {
+        let s = seg.trim();
+        if s.is_empty() || s == "." || s == ".." {
+            continue;
+        }
+        parts.push(s);
+    }
+    if parts.is_empty() {
+        "/".to_string()
+    } else {
+        format!("/{}", parts.join("/"))
+    }
+}
+
+pub fn default_ink_color() -> String {
+    "#09090B".to_string()
+}
+
+pub fn sanitize_hex_color(raw: &str) -> String {
+    let trimmed = raw.trim().trim_start_matches('#');
+    if trimmed.len() == 6 && trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
+        return format!("#{}", trimmed.to_ascii_uppercase());
+    }
+    if trimmed.len() == 3 && trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
+        let mut expanded = String::with_capacity(7);
+        expanded.push('#');
+        for ch in trimmed.chars() {
+            let up = ch.to_ascii_uppercase();
+            expanded.push(up);
+            expanded.push(up);
+        }
+        return expanded;
+    }
+    default_ink_color()
+}
+
+fn default_transfer_concurrency() -> usize {
+    3
+}
+
+fn generate_admin_secret() -> String {
+    let rand_part: String = rand::thread_rng()
+        .sample_iter(&Alphanumeric)
+        .take(18)
+        .map(char::from)
+        .collect();
+    format!("Cg!9_{}", rand_part)
+}
+
+pub fn sanitize_hidden_mounts(list: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for item in list {
+        let norm = sanitize_pref_cloud_path(item, true);
+        if norm.is_empty() || norm == "/" {
+            continue;
+        }
+        if !out.iter().any(|existing| existing.eq_ignore_ascii_case(&norm)) {
+            out.push(norm);
+        }
+    }
+    out
+}
+
+impl Default for CloudGlassConfig {
+    fn default() -> Self {
+        Self {
+            proxy_mode: ProxyMode::Auto,
+            manual_proxy: String::new(),
+            preferred_port: default_preferred_port(),
+            openlist_admin_password: generate_admin_secret(),
+            cached_admin_token: String::new(),
+            ink_color: default_ink_color(),
+            transfer_concurrency: default_transfer_concurrency(),
+            close_to_tray: true,
+            keep_alive_background: true,
+            default_conflict_policy: ConflictPolicy::Rename,
+            auto_clear_completed: false,
+            startup_behavior: StartupBehavior::Last,
+            startup_custom_path: default_startup_custom_path(),
+            last_browsed_path: default_root_path(),
+            file_sort_by: FileSortBy::Name,
+            file_sort_order: FileSortOrder::Asc,
+            default_video_quality: default_video_quality(),
+            default_video_dir: String::new(),
+            default_save_companion_meta: false,
+            hidden_drive_mounts: Vec::new(),
+            local_root_path: String::new(),
+            local_mounts: Vec::new(),
+            computer_remote: ComputerRemoteConfig::default(),
+            desktop_tailscale_share: DesktopTailscaleShareConfig::default(),
+        }
+    }
+}
+
+impl CloudGlassConfig {
+    pub fn preferences_dto(&self) -> UserPreferencesDto {
+        UserPreferencesDto {
+            default_conflict_policy: self.default_conflict_policy,
+            auto_clear_completed: self.auto_clear_completed,
+            transfer_concurrency: self.transfer_concurrency.clamp(1, 8),
+            startup_behavior: self.startup_behavior,
+            startup_custom_path: sanitize_pref_cloud_path(&self.startup_custom_path, false),
+            last_browsed_path: sanitize_pref_cloud_path(&self.last_browsed_path, false),
+            file_sort_by: self.file_sort_by,
+            file_sort_order: self.file_sort_order,
+            default_video_quality: sanitize_video_quality(&self.default_video_quality),
+            default_video_dir: sanitize_pref_cloud_path(&self.default_video_dir, true),
+            default_save_companion_meta: self.default_save_companion_meta,
+            hidden_drive_mounts: sanitize_hidden_mounts(&self.hidden_drive_mounts),
+        }
+    }
+
+    pub fn apply_preferences_dto(&mut self, dto: UserPreferencesDto) {
+        self.default_conflict_policy = dto.default_conflict_policy;
+        self.auto_clear_completed = dto.auto_clear_completed;
+        self.transfer_concurrency = dto.transfer_concurrency.clamp(1, 8);
+        self.startup_behavior = dto.startup_behavior;
+        self.startup_custom_path = sanitize_pref_cloud_path(&dto.startup_custom_path, false);
+        self.last_browsed_path = sanitize_pref_cloud_path(&dto.last_browsed_path, false);
+        self.file_sort_by = dto.file_sort_by;
+        self.file_sort_order = dto.file_sort_order;
+        self.default_video_quality = sanitize_video_quality(&dto.default_video_quality);
+        self.default_video_dir = sanitize_pref_cloud_path(&dto.default_video_dir, true);
+        self.default_save_companion_meta = dto.default_save_companion_meta;
+        self.hidden_drive_mounts = sanitize_hidden_mounts(&dto.hidden_drive_mounts);
+    }
+
+    pub fn set_drive_hidden(&mut self, mount_path: &str, hidden: bool) {
+        let norm = sanitize_pref_cloud_path(mount_path, true);
+        if norm.is_empty() || norm == "/" {
+            return;
+        }
+        let mut clean = sanitize_hidden_mounts(&self.hidden_drive_mounts);
+        clean.retain(|m| !m.eq_ignore_ascii_case(&norm));
+        if hidden {
+            clean.push(norm);
+        }
+        self.hidden_drive_mounts = clean;
+    }
+
+    pub fn is_drive_hidden(&self, mount_path: &str) -> bool {
+        let norm = sanitize_pref_cloud_path(mount_path, true);
+        self.hidden_drive_mounts
+            .iter()
+            .any(|m| m.eq_ignore_ascii_case(&norm))
+    }
+
+    pub fn load_or_create(path: &Path) -> Self {
+        if let Ok(raw) = std::fs::read_to_string(path) {
+            if let Ok(mut parsed) = serde_json::from_str::<Self>(&raw) {
+                let mut dirty = false;
+                if parsed.openlist_admin_password.trim().is_empty() {
+                    parsed.openlist_admin_password = generate_admin_secret();
+                    dirty = true;
+                }
+                let cleaned_color = sanitize_hex_color(&parsed.ink_color);
+                if cleaned_color != parsed.ink_color {
+                    parsed.ink_color = cleaned_color;
+                    dirty = true;
+                }
+                let clamped_conc = parsed.transfer_concurrency.clamp(1, 8);
+                if clamped_conc != parsed.transfer_concurrency {
+                    parsed.transfer_concurrency = clamped_conc;
+                    dirty = true;
+                }
+                let clean_qual = sanitize_video_quality(&parsed.default_video_quality);
+                if clean_qual != parsed.default_video_quality {
+                    parsed.default_video_quality = clean_qual;
+                    dirty = true;
+                }
+                if dirty {
+                    let _ = parsed.save(path);
+                } else {
+                    parsed.sync_keep_alive_marker(path);
+                }
+                return parsed;
+            }
+        }
+        let cfg = Self::default();
+        let _ = cfg.save(path);
+        cfg
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("创建配置目录失败: {e}"))?;
+        }
+        let body =
+            serde_json::to_string_pretty(self).map_err(|e| format!("序列化配置失败: {e}"))?;
+        std::fs::write(path, body).map_err(|e| format!("写入配置文件失败: {e}"))?;
+        self.sync_keep_alive_marker(path);
+        Ok(())
+    }
+
+    pub fn sync_keep_alive_marker(&self, config_path: &Path) {
+        if let Some(parent) = config_path.parent() {
+            let marker = parent.join("keep_alive_bg.txt");
+            let val = if self.keep_alive_background { "1" } else { "0" };
+            let _ = std::fs::write(marker, val);
+        }
+    }
+}

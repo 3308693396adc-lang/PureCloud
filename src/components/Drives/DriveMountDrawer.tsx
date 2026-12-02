@@ -1,0 +1,1845 @@
+import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { AnimatePresence, motion } from "framer-motion";
+import { QRCodeSVG } from "qrcode.react";
+import {
+  AlertCircle,
+  CheckCircle2,
+  ChevronDown,
+  ClipboardPaste,
+  Cloud,
+  Copy,
+  Eye,
+  EyeOff,
+  ExternalLink,
+  HardDrive,
+  KeyRound,
+  Layers,
+  Power,
+  QrCode,
+  RefreshCw,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  Wifi,
+  WifiOff,
+  X,
+} from "lucide-react";
+import {
+  SPRING_DRAWER,
+  SPRING_LIQUID,
+  type BaiduAuthStatus,
+  type CoreDriveBrand,
+  type GoogleLoopbackPollResult,
+  type GoogleLoopbackStartResult,
+  type MountedDriveSummary,
+  type OpenListDriverTemplate,
+  type QuarkQrPollResult,
+  type QuarkQrStartResult,
+} from "../../types/cloud";
+import type { EngineStatusSnapshot } from "../../types/engine";
+import { copyTextSafe, openExternalBrowser } from "../../utils/external";
+import { openSettingsModal } from "../../utils/uiOverlayStore";
+import {
+  DirectoryReadLoader,
+  GdriveAuthLoader,
+} from "../Loaders/LdrsIndicators";
+import { DriveBrandIcon } from "../ui/FileTypeIcon";
+
+export type DrawerBrandTab = CoreDriveBrand | "more";
+
+interface DriveMountDrawerProps {
+  open: boolean;
+  initialBrand: DrawerBrandTab;
+  drives: MountedDriveSummary[];
+  engineStatus: EngineStatusSnapshot | null;
+  onClose: () => void;
+  onMounted: (mounted: MountedDriveSummary) => void;
+  onDrivesChanged: (list: MountedDriveSummary[]) => void;
+  onRefreshProbe: () => Promise<void>;
+  onToast: (msg: string) => void;
+}
+
+interface DrawerFeedback {
+  kind: "error" | "info" | "success";
+  text: string;
+}
+
+const BRAND_KEYS: DrawerBrandTab[] = ["aliyun", "quark", "gdrive", "more"];
+const BRAND_SHORT_LABELS: Record<DrawerBrandTab, string> = {
+  aliyun: "阿里云盘",
+  quark: "夸克网盘",
+  gdrive: "Google",
+  more: "百度/更多",
+};
+
+export const DriveMountDrawer = memo(function DriveMountDrawer({
+  open,
+  initialBrand,
+  drives,
+  engineStatus,
+  onClose,
+  onMounted,
+  onDrivesChanged,
+  onRefreshProbe,
+  onToast,
+}: DriveMountDrawerProps) {
+  const [brand, setBrand] = useState<DrawerBrandTab>(initialBrand);
+  const [submitting, setSubmitting] = useState(false);
+  const [feedback, setFeedback] = useState<DrawerFeedback | null>(null);
+
+  // 百度网盘后台保活授权与通用驱动中心状态
+  const [baiduAuth, setBaiduAuth] = useState<BaiduAuthStatus | null>(null);
+  const [baiduCookieInput, setBaiduCookieInput] = useState("");
+  const [baiduBusy, setBaiduBusy] = useState(false);
+  const [driverTemplates, setDriverTemplates] = useState<OpenListDriverTemplate[]>([]);
+  const [selectedDriverName, setSelectedDriverName] = useState<string>("123Pan");
+  const [genericMountPath, setGenericMountPath] = useState<string>("/123");
+  const [genericRemark, setGenericRemark] = useState<string>("123云盘");
+  const [genericShowOnHome, setGenericShowOnHome] = useState<boolean>(true);
+  const [genericFields, setGenericFields] = useState<Record<string, string | boolean>>({});
+
+  // 阿里云盘表单态
+  const [aliRefreshToken, setAliRefreshToken] = useState("");
+  const [aliDriveType, setAliDriveType] = useState<"resource" | "backup">("resource");
+  const [aliRootFolder, setAliRootFolder] = useState("root");
+  const [aliShowAdv, setAliShowAdv] = useState(false);
+  const [aliClientId, setAliClientId] = useState("");
+  const [aliClientSecret, setAliClientSecret] = useState("");
+
+  // 夸克网盘表单态
+  const [quarkMode, setQuarkMode] = useState<"qr" | "cookie">("qr");
+  const [quarkCookie, setQuarkCookie] = useState("");
+  const [quarkRootFolder, setQuarkRootFolder] = useState("0");
+  const [qrData, setQrData] = useState<QuarkQrStartResult | null>(null);
+  const [qrLoading, setQrLoading] = useState(false);
+  const [qrHint, setQrHint] = useState("点击生成二维码，使用手机夸克 App 扫一扫秒速接入");
+
+  // Google Drive 自有客户端闭环授权表单态
+  const [gdClientId, setGdClientId] = useState("");
+  const [gdClientSecret, setGdClientSecret] = useState("");
+  const [gdRefreshToken, setGdRefreshToken] = useState("");
+  const [gdRootFolder, setGdRootFolder] = useState("root");
+  const [gdStartingLoopback, setGdStartingLoopback] = useState(false);
+  const [gdLoopbackSession, setGdLoopbackSession] =
+    useState<GoogleLoopbackStartResult | null>(null);
+  const [gdLoopbackMsg, setGdLoopbackMsg] = useState("");
+  const gdHandlingCompleteRef = useRef(false);
+
+  const notify = useCallback(
+    (kind: DrawerFeedback["kind"], text: string) => {
+      setFeedback({ kind, text });
+      onToast(text);
+    },
+    [onToast]
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    setBrand(initialBrand);
+    setFeedback(null);
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      if (cancelled) return;
+      invoke<BaiduAuthStatus>("baidu_get_auth_status")
+        .then((res) => {
+          if (!cancelled) setBaiduAuth(res);
+        })
+        .catch(() => {});
+      invoke<OpenListDriverTemplate[]>("list_driver_templates")
+        .then((tpls) => {
+          if (cancelled) return;
+          setDriverTemplates(tpls);
+          if (tpls.length > 0) {
+            const def =
+              tpls.find((t) => t.driver_name === "123Pan") || tpls[0];
+            setSelectedDriverName(def.driver_name);
+            setGenericMountPath(def.default_mount_path);
+            setGenericRemark(def.label);
+            const initMap: Record<string, string | boolean> = {};
+            for (const f of def.fields) {
+              initMap[f.name] =
+                f.field_type === "bool"
+                  ? f.default_value === "true"
+                  : f.default_value || "";
+            }
+            setGenericFields(initMap);
+          }
+        })
+        .catch(() => {});
+    }, 180);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [open, initialBrand]);
+
+  useEffect(() => {
+    if (!open) return;
+    let unlisten: (() => void) | undefined;
+    listen<BaiduAuthStatus>("baidu-auth-synced", (ev) => {
+      setBaiduAuth(ev.payload);
+      if (ev.payload.configured) {
+        onToast(
+          `百度网盘授权已同步${ev.payload.nickname ? ` (${ev.payload.nickname})` : ""} · 默认仅后台保活不占主页`
+        );
+      }
+    })
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, [open, onToast]);
+
+  const handleSelectBrand = (next: DrawerBrandTab) => {
+    setBrand(next);
+    setFeedback(null);
+  };
+
+  const handleChangeDriverTemplate = (driverName: string) => {
+    setSelectedDriverName(driverName);
+    const tpl = driverTemplates.find((t) => t.driver_name === driverName);
+    if (!tpl) return;
+    setGenericMountPath(tpl.default_mount_path);
+    setGenericRemark(tpl.label);
+    // 百度网盘默认不在主页显示（仅后台保活），其他网盘默认显示，用户可随时手动切换
+    setGenericShowOnHome(driverName !== "BaiduNetdisk");
+    const initMap: Record<string, string | boolean> = {};
+    for (const f of tpl.fields) {
+      initMap[f.name] =
+        f.field_type === "bool"
+          ? f.default_value === "true"
+          : f.default_value || "";
+    }
+    setGenericFields(initMap);
+  };
+
+  // ==================== 夸克扫码生成与轮询 ====================
+  const startQuarkQr = useCallback(async () => {
+    setQrLoading(true);
+    setQrHint("正在连接夸克安全扫码网关...");
+    try {
+      const res = await invoke<QuarkQrStartResult>("quark_qr_start");
+      setQrData(res);
+      setQrHint("请打开手机【夸克 App】扫一扫并点击确认登录");
+    } catch (err) {
+      const msg = `二维码获取失败: ${String(err)}`;
+      setQrHint(msg);
+      notify("error", msg);
+    } finally {
+      setQrLoading(false);
+    }
+  }, [notify]);
+
+  useEffect(() => {
+    if (open && brand === "quark" && quarkMode === "qr" && !qrData && !qrLoading) {
+      startQuarkQr();
+    }
+  }, [open, brand, quarkMode, qrData, qrLoading, startQuarkQr]);
+
+  useEffect(() => {
+    if (!open || brand !== "quark" || quarkMode !== "qr" || !qrData) return;
+
+    let cancelled = false;
+    const timer = setInterval(async () => {
+      try {
+        const poll = await invoke<QuarkQrPollResult>("quark_qr_poll", {
+          qrToken: qrData.qr_token,
+        });
+        if (cancelled) return;
+
+        if (poll.state === "confirmed" && poll.cookie) {
+          clearInterval(timer);
+          setQuarkCookie(poll.cookie);
+          const welcome = poll.nickname ? ` (${poll.nickname})` : "";
+          setQrHint(`扫码成功${welcome}！正在自动挂载夸克网盘...`);
+          setSubmitting(true);
+          try {
+            const mounted = await invoke<MountedDriveSummary>("mount_quark", {
+              input: {
+                mount_path: "/quark",
+                remark: poll.nickname ? `夸克网盘 · ${poll.nickname}` : "夸克网盘",
+                cookie: poll.cookie,
+                root_folder_id: quarkRootFolder || "0",
+              },
+            });
+            onToast(`夸克网盘${welcome}已自动挂载成功！`);
+            setQrData(null);
+            onMounted(mounted);
+          } catch (mErr) {
+            notify("error", `夸克自动挂载失败: ${String(mErr)}`);
+          } finally {
+            setSubmitting(false);
+          }
+        } else if (poll.state === "expired") {
+          clearInterval(timer);
+          setQrData(null);
+          setQrHint("二维码已过期，请点击刷新重新生成");
+        }
+      } catch {
+        // 忽略单次网络抖动
+      }
+    }, 2200);
+
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [open, brand, quarkMode, qrData, quarkRootFolder, onMounted, onToast, notify]);
+
+  // ==================== Google Drive 非阻塞 127.0.0.1 闭环回调监听与自动挂载 ====================
+  const executeMountGoogleWithToken = useCallback(
+    async (tokenToUse: string, cidToUse: string, csecToUse: string) => {
+      setSubmitting(true);
+      setFeedback({
+        kind: "info",
+        text: "正在验证令牌并挂载 Google Drive (/gdrive)...",
+      });
+      try {
+        const mounted = await invoke<MountedDriveSummary>("mount_gdrive", {
+          input: {
+            mount_path: "/gdrive",
+            remark: "Google Drive",
+            refresh_token: tokenToUse.trim(),
+            root_folder_id: gdRootFolder.trim() || "root",
+            use_online_api: false,
+            client_id: cidToUse.trim(),
+            client_secret: csecToUse.trim(),
+          },
+        });
+        setFeedback({ kind: "success", text: "Google Drive 挂载成功！" });
+        onToast("Google Drive 已成功挂载！");
+        onMounted(mounted);
+      } catch (err) {
+        notify("error", `Google Drive 挂载失败：${String(err)}`);
+      } finally {
+        setSubmitting(false);
+      }
+    },
+    [gdRootFolder, notify, onMounted, onToast]
+  );
+
+  useEffect(() => {
+    if (!gdLoopbackSession) return;
+
+    let stopped = false;
+    gdHandlingCompleteRef.current = false;
+
+    const checkOnce = async () => {
+      if (stopped || gdHandlingCompleteRef.current) return;
+      try {
+        const poll = await invoke<GoogleLoopbackPollResult>("google_loopback_poll", {
+          sessionId: gdLoopbackSession.session_id,
+        });
+        if (stopped || gdHandlingCompleteRef.current) return;
+
+        setGdLoopbackMsg(poll.message);
+
+        if (poll.state === "completed" && poll.refresh_token) {
+          gdHandlingCompleteRef.current = true;
+          const rt = poll.refresh_token;
+          setGdRefreshToken(rt);
+          setGdLoopbackSession(null);
+          onToast("已捕获 Google OAuth 刷新令牌，正在自动挂载...");
+          await executeMountGoogleWithToken(rt, gdClientId, gdClientSecret);
+        } else if (poll.state === "failed") {
+          gdHandlingCompleteRef.current = true;
+          setGdLoopbackSession(null);
+          notify("error", poll.error || poll.message || "Google 闭环授权失败");
+        } else if (poll.state === "cancelled") {
+          gdHandlingCompleteRef.current = true;
+          setGdLoopbackSession(null);
+        }
+      } catch (err) {
+        if (!stopped) {
+          setGdLoopbackSession(null);
+          notify("error", String(err));
+        }
+      }
+    };
+
+    const timer = setInterval(checkOnce, 900);
+    const onResume = () => {
+      if (document.visibilityState === "visible") {
+        checkOnce();
+      }
+    };
+    document.addEventListener("visibilitychange", onResume);
+    window.addEventListener("focus", checkOnce);
+
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onResume);
+      window.removeEventListener("focus", checkOnce);
+    };
+  }, [
+    gdLoopbackSession,
+    gdClientId,
+    gdClientSecret,
+    executeMountGoogleWithToken,
+    notify,
+    onToast,
+  ]);
+
+  const handleStartGoogleLoopback = async () => {
+    const cid = gdClientId.trim();
+    const csec = gdClientSecret.trim();
+    if (!cid || !csec) {
+      notify("error", "请先填写您的 Google OAuth Client ID 与 Client Secret");
+      return;
+    }
+
+    setGdStartingLoopback(true);
+    setFeedback({
+      kind: "info",
+      text: "正在启动本地 127.0.0.1 回调监听并唤起系统浏览器...",
+    });
+
+    try {
+      const session = await invoke<GoogleLoopbackStartResult>(
+        "google_loopback_start",
+        {
+          clientId: cid,
+          clientSecret: csec,
+        }
+      );
+      setGdLoopbackSession(session);
+      setGdLoopbackMsg(
+        `正在监听 127.0.0.1:${session.port} 等待外部浏览器完成 Google 授权...`
+      );
+
+      const launched = await openExternalBrowser(session.auth_url);
+      if (launched) {
+        setFeedback({
+          kind: "info",
+          text: "已拉起系统浏览器，请在浏览器中完成 Google 登录授权后返回应用",
+        });
+        onToast("已拉起外部浏览器，完成登录授权后将自动挂载");
+      } else {
+        await copyTextSafe(session.auth_url);
+        notify(
+          "info",
+          "系统拦截了自动跳转，已为您复制授权链接，请打开手机浏览器粘贴访问"
+        );
+      }
+    } catch (err) {
+      notify("error", `启动闭环授权失败：${String(err)}`);
+    } finally {
+      setGdStartingLoopback(false);
+    }
+  };
+
+  const handleCancelGoogleLoopback = async () => {
+    if (!gdLoopbackSession) return;
+    const sid = gdLoopbackSession.session_id;
+    setGdLoopbackSession(null);
+    try {
+      await invoke("google_loopback_cancel", { sessionId: sid });
+    } catch {
+      // ignore
+    }
+    notify("info", "已取消等待浏览器授权回调");
+  };
+
+  const handleMountGdriveManual = async () => {
+    if (!gdRefreshToken.trim()) {
+      notify("error", "请先完成浏览器授权获取令牌，或手动粘贴 Refresh Token");
+      return;
+    }
+    if (!gdClientId.trim() || !gdClientSecret.trim()) {
+      notify(
+        "error",
+        "请先填写与该令牌匹配的 Google OAuth Client ID 与 Client Secret"
+      );
+      return;
+    }
+    await executeMountGoogleWithToken(gdRefreshToken, gdClientId, gdClientSecret);
+  };
+
+  const openExternal = async (url: string) => {
+    const ok = await openExternalBrowser(url);
+    if (ok) {
+      onToast("已在系统外部浏览器中打开页面");
+    } else {
+      const copied = await copyTextSafe(url);
+      notify(
+        "info",
+        copied
+          ? `未能自动唤起浏览器，已复制链接至剪贴板：${url}`
+          : `请在系统浏览器打开：${url}`
+      );
+    }
+  };
+
+  const pasteFromClipboard = async (setter: (v: string) => void) => {
+    try {
+      const txt = await navigator.clipboard.readText();
+      if (txt.trim()) {
+        setter(txt.trim());
+        setFeedback(null);
+        onToast("已从剪贴板粘贴凭证");
+      } else {
+        notify("error", "剪贴板当前为空，请先复制令牌内容");
+      }
+    } catch {
+      notify("info", "当前系统限制自动读取剪贴板，请长按输入框选择「粘贴」");
+    }
+  };
+
+  const handleMountAliyun = async () => {
+    if (!aliRefreshToken.trim()) {
+      notify("error", "请先获取并粘贴阿里云盘 Refresh Token");
+      return;
+    }
+    setSubmitting(true);
+    setFeedback({ kind: "info", text: "正在连接并挂载阿里云盘 (/aliyun)..." });
+    try {
+      const mounted = await invoke<MountedDriveSummary>("mount_aliyun", {
+        input: {
+          mount_path: "/aliyun",
+          remark:
+            aliDriveType === "resource" ? "阿里云盘 · 资源库" : "阿里云盘 · 备份盘",
+          refresh_token: aliRefreshToken.trim(),
+          drive_type: aliDriveType,
+          root_folder_id: aliRootFolder.trim() || "root",
+          client_id: aliClientId.trim() || null,
+          client_secret: aliClientSecret.trim() || null,
+        },
+      });
+      onToast("阿里云盘已成功接入！");
+      onMounted(mounted);
+    } catch (err) {
+      notify("error", `阿里云盘挂载失败：${String(err)}`);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleMountQuarkCookie = async () => {
+    if (!quarkCookie.trim()) {
+      notify("error", "请粘贴夸克网盘 Cookie，或切换到上方手机扫码模式");
+      return;
+    }
+    setSubmitting(true);
+    setFeedback({ kind: "info", text: "正在验证并挂载夸克网盘 (/quark)..." });
+    try {
+      const mounted = await invoke<MountedDriveSummary>("mount_quark", {
+        input: {
+          mount_path: "/quark",
+          remark: "夸克网盘",
+          cookie: quarkCookie.trim(),
+          root_folder_id: quarkRootFolder.trim() || "0",
+        },
+      });
+      onToast("夸克网盘已成功接入！");
+      onMounted(mounted);
+    } catch (err) {
+      notify("error", `夸克网盘挂载失败：${String(err)}`);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleToggleDrive = async (d: MountedDriveSummary) => {
+    try {
+      const next = await invoke<MountedDriveSummary[]>("set_drive_enabled", {
+        id: d.id,
+        enable: d.disabled,
+      });
+      onDrivesChanged(next);
+      onToast(
+        d.disabled
+          ? `已启用 ${d.remark || d.mount_path}`
+          : `已暂停 ${d.remark || d.mount_path}`
+      );
+    } catch (err) {
+      notify("error", String(err));
+    }
+  };
+
+  const handleUnmountDrive = async (d: MountedDriveSummary) => {
+    try {
+      const next = await invoke<MountedDriveSummary[]>("unmount_drive", {
+        id: d.id,
+      });
+      onDrivesChanged(next);
+      onToast(`已移除网盘挂载 ${d.mount_path}`);
+    } catch (err) {
+      notify("error", String(err));
+    }
+  };
+
+  const handleToggleHomeVisibility = async (d: MountedDriveSummary) => {
+    const curVisible = d.show_on_home !== false;
+    const nextVisible = !curVisible;
+    try {
+      await invoke("set_drive_home_visibility", {
+        mountPath: d.mount_path,
+        showOnHome: nextVisible,
+      });
+      const refreshed = await invoke<MountedDriveSummary[]>("list_drives");
+      onDrivesChanged(refreshed);
+      onToast(
+        nextVisible
+          ? `已允许「${d.remark || d.mount_path}」在主页显示`
+          : `已隐藏「${d.remark || d.mount_path}」· 保持后台登录态可供下载与转存`
+      );
+    } catch (err) {
+      notify("error", String(err));
+    }
+  };
+
+  const handleOpenBaiduAuthLogin = async () => {
+    if (typeof window !== "undefined" && window.CloudGlassAndroid?.openVideoAuthLogin) {
+      const ok = window.CloudGlassAndroid.openVideoAuthLogin(
+        "https://pan.baidu.com/",
+        "baidu",
+        "百度网盘"
+      );
+      if (ok) {
+        onToast("请在弹出的百度网盘页面登录，完成后点击右上角「完成登录并同步」");
+        return;
+      }
+    }
+    setBaiduBusy(true);
+    try {
+      await invoke("baidu_open_login_window");
+      onToast("已打开百度网盘登录窗口：登录后关闭窗口即自动提取转存权限（不在主页占位）");
+    } catch (err) {
+      notify("error", String(err));
+    } finally {
+      setBaiduBusy(false);
+    }
+  };
+
+  const handleSaveBaiduManualCookie = async () => {
+    if (!baiduCookieInput.trim()) {
+      notify("error", "请先粘贴包含 BDUSS 的百度网盘 Cookie");
+      return;
+    }
+    setBaiduBusy(true);
+    try {
+      const st = await invoke<BaiduAuthStatus>("baidu_save_auth_cookie", {
+        rawCookie: baiduCookieInput.trim(),
+      });
+      setBaiduAuth(st);
+      setBaiduCookieInput("");
+      notify(
+        "success",
+        `百度网盘授权成功${st.nickname ? ` (${st.nickname})` : ""}！现在可直接解析转存百度分享链接。`
+      );
+    } catch (err) {
+      notify("error", String(err));
+    } finally {
+      setBaiduBusy(false);
+    }
+  };
+
+  const handleMountGenericSubmit = async () => {
+    const cleanPath = genericMountPath.trim();
+    if (!cleanPath || cleanPath === "/") {
+      notify("error", "请填写有效的挂载路径（例如 /123 或 /onedrive）");
+      return;
+    }
+    const tpl = driverTemplates.find((t) => t.driver_name === selectedDriverName);
+    const addition: Record<string, unknown> = {};
+    if (tpl) {
+      for (const f of tpl.fields) {
+        const rawVal = genericFields[f.name];
+        if (f.required && (rawVal === undefined || String(rawVal).trim() === "")) {
+          notify("error", `请填写必填参数：${f.name}`);
+          return;
+        }
+        if (f.field_type === "bool") {
+          addition[f.name] = Boolean(rawVal);
+        } else if (f.field_type === "number") {
+          const n = Number(rawVal);
+          addition[f.name] = Number.isFinite(n) ? n : 0;
+        } else {
+          addition[f.name] = rawVal === undefined ? "" : String(rawVal);
+        }
+      }
+    }
+
+    setSubmitting(true);
+    setFeedback({
+      kind: "info",
+      text: `正在验证并挂载 ${genericRemark || selectedDriverName} (${cleanPath})...`,
+    });
+    try {
+      const mounted = await invoke<MountedDriveSummary>("mount_generic_drive", {
+        input: {
+          mount_path: cleanPath,
+          driver: selectedDriverName,
+          remark: genericRemark.trim() || selectedDriverName,
+          addition,
+          show_on_home: genericShowOnHome,
+        },
+      });
+      onToast(
+        genericShowOnHome
+          ? `${mounted.remark || mounted.mount_path} 已挂载并显示在主页！`
+          : `${mounted.remark || mounted.mount_path} 已静默挂载（仅后台保活，不占主页）！`
+      );
+      if (genericShowOnHome) {
+        onMounted(mounted);
+      } else {
+        const refreshed = await invoke<MountedDriveSummary[]>("list_drives");
+        onDrivesChanged(refreshed);
+        setFeedback({
+          kind: "success",
+          text: `${mounted.remark} 已挂载并在后台保活！您随时可在上方切换「在主页显示」。`,
+        });
+      }
+    } catch (err) {
+      notify("error", `挂载失败：${String(err)}`);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const activeMounted =
+    brand !== "more" ? drives.find((d) => d.kind === brand) : undefined;
+  const currentGenericTpl = driverTemplates.find(
+    (t) => t.driver_name === selectedDriverName
+  );
+  const gdriveReachable = engineStatus?.google_drive.reachable ?? false;
+  const isWaitingLoopback = Boolean(gdLoopbackSession);
+  const brandIdx = Math.max(0, BRAND_KEYS.indexOf(brand));
+
+  return (
+    <AnimatePresence>
+      {open && (
+        <>
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.16 }}
+            onClick={onClose}
+            className="cg-overlay fixed inset-0 z-40"
+          />
+
+          <motion.aside
+            initial={{ x: "100%" }}
+            animate={{ x: 0 }}
+            exit={{ x: "100%" }}
+            transition={SPRING_DRAWER}
+            className="liquid-glass-elevated cg-gpu-layer cg-text fixed inset-x-2.5 top-2.5 bottom-2.5 z-50 flex flex-col overflow-hidden rounded-[26px] sm:inset-x-auto sm:top-3 sm:right-3 sm:bottom-3 sm:w-[460px]"
+          >
+            <div
+              aria-hidden="true"
+              className="liquid-refract-rim absolute inset-x-8 top-0 z-20 h-[1px]"
+            />
+
+            {/* 顶部导航 */}
+            <div className="cg-divider shrink-0 border-b bg-[#FAFBFD] px-5 pt-4 pb-3.5">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-3">
+                  <div className="cg-icon-lens flex h-10 w-10 items-center justify-center rounded-2xl">
+                    {brand === "more" ? (
+                      <Sparkles className="cg-text h-4.5 w-4.5" />
+                    ) : (
+                      <DriveBrandIcon kind={brand} size={23} />
+                    )}
+                  </div>
+                  <div>
+                    <h2 className="cg-text text-[15.5px] font-bold tracking-tight">
+                      网盘管理
+                    </h2>
+                    <p className="cg-text-muted text-[11px]">
+                      连接或管理你的网盘空间
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="cg-btn-secondary flex h-8 w-8 items-center justify-center rounded-xl"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              {/* 四格网盘品牌 CNC 分段切换 */}
+              <div className="liquid-pill-track relative mt-3.5 grid grid-cols-4 rounded-xl p-0.5">
+                <div
+                  style={{
+                    width: "calc((100% - 4px) / 4)",
+                    transform: `translate3d(${brandIdx * 100}%, 0, 0)`,
+                    transition: "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)",
+                  }}
+                  className="pointer-events-none absolute top-0.5 bottom-0.5 left-0.5 rounded-[9px] bg-white shadow-2xs ring-1 ring-slate-900/[0.06]"
+                />
+                {BRAND_KEYS.map((key) => {
+                  const isSel = brand === key;
+                  const mountedItem =
+                    key !== "more"
+                      ? drives.find((d) => d.kind === key)
+                      : drives.find(
+                          (d) =>
+                            d.kind !== "aliyun" &&
+                            d.kind !== "quark" &&
+                            d.kind !== "gdrive" &&
+                            d.kind !== "local" &&
+                            d.kind !== "computer" &&
+                            !d.mount_path.toLowerCase().startsWith("/pc_")
+                        );
+                  const isWork =
+                    key === "more"
+                      ? Boolean(baiduAuth?.configured || mountedItem)
+                      : Boolean(
+                          mountedItem &&
+                            mountedItem.status === "work" &&
+                            !mountedItem.disabled
+                        );
+                  const hasMountIssue = Boolean(
+                    mountedItem &&
+                      !mountedItem.disabled &&
+                      mountedItem.status !== "work"
+                  );
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => handleSelectBrand(key)}
+                      className={`cg-tap relative z-10 flex items-center justify-center gap-1 rounded-[9px] py-2 text-[11px] whitespace-nowrap sm:text-xs ${
+                        isSel ? "cg-text font-semibold" : "cg-text-muted"
+                      }`}
+                    >
+                      {key !== "more" && <DriveBrandIcon kind={key} size={14} />}
+                      <span>{BRAND_SHORT_LABELS[key]}</span>
+                      {(mountedItem || (key === "more" && baiduAuth?.configured)) && (
+                        <span
+                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                            isWork
+                              ? "bg-emerald-500"
+                              : hasMountIssue
+                                ? "bg-rose-500"
+                                : "border border-slate-400 bg-transparent"
+                          }`}
+                        />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  window.requestAnimationFrame(() => {
+                    openSettingsModal("devices");
+                  });
+                }}
+                className="cg-tap cg-text-muted mt-2.5 flex w-full items-center justify-between rounded-xl border border-slate-900/[0.06] bg-white px-3 py-1.5 text-[11px] hover:border-slate-900/15 hover:text-[var(--cg-ink)]"
+              >
+                <span>
+                  {typeof window !== "undefined" && window.CloudGlassAndroid
+                    ? "管理本地文件或连接电脑？"
+                    : "管理本地磁盘或共享给手机？"}
+                </span>
+                <span className="cg-text font-semibold">设备设置 →</span>
+              </button>
+            </div>
+
+            {/* 抽屉滚动主体 */}
+            <div className="flex-1 space-y-4 overflow-y-auto bg-white p-5">
+              {/* 就地即时反馈横幅 */}
+              <AnimatePresence initial={false}>
+                {feedback && (
+                  <motion.div
+                    initial={{ opacity: 0, y: -6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -6 }}
+                    transition={SPRING_LIQUID}
+                    className={`flex items-start justify-between gap-2.5 rounded-2xl border px-3.5 py-2.5 text-xs leading-relaxed ${
+                      feedback.kind === "error"
+                        ? "border-rose-200 bg-rose-50/90 font-medium text-rose-700"
+                        : feedback.kind === "success"
+                        ? "border-emerald-200 bg-emerald-50/90 font-medium text-emerald-800"
+                        : "cg-divider cg-ink-tint cg-text"
+                    }`}
+                  >
+                    <div className="flex items-start gap-2">
+                      {feedback.kind === "error" ? (
+                        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+                      ) : feedback.kind === "success" ? (
+                        <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                      ) : brand === "gdrive" ? (
+                        <GdriveAuthLoader
+                          variant="orbit"
+                          size={16}
+                          className="cg-text mt-0.5"
+                        />
+                      ) : (
+                        <DirectoryReadLoader
+                          variant="ring"
+                          size={15}
+                          className="cg-text mt-0.5"
+                        />
+                      )}
+                      <span className="break-words">{feedback.text}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setFeedback(null)}
+                      className="cg-tap shrink-0 rounded-full p-0.5 opacity-70 hover:opacity-100"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+
+              {/* 当前网盘已挂载实时状态卡片 */}
+              {activeMounted && (
+                <div className="cg-card-white rounded-2xl p-4 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                      {activeMounted.status === "work" && !activeMounted.disabled ? (
+                        <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                      ) : (
+                        <AlertCircle className="h-4 w-4 shrink-0 text-amber-500" />
+                      )}
+                      <span className="cg-text truncate font-bold">
+                        {activeMounted.remark || activeMounted.mount_path}{" "}
+                        <span className="cg-text-muted font-mono font-normal">
+                          ({activeMounted.mount_path})
+                        </span>
+                      </span>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleToggleHomeVisibility(activeMounted)}
+                        title="切换是否在主页与导航显示（隐藏后仍保持后台登录态可用于转存）"
+                        className="cg-btn-secondary flex items-center gap-1 rounded-xl px-2.5 py-1 text-[11px] font-medium"
+                      >
+                        {activeMounted.show_on_home !== false ? (
+                          <>
+                            <Eye className="h-3 w-3" />
+                            <span>主页显示</span>
+                          </>
+                        ) : (
+                          <>
+                            <EyeOff className="h-3 w-3" />
+                            <span>已隐藏</span>
+                          </>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleDrive(activeMounted)}
+                        className="cg-btn-secondary flex items-center gap-1 rounded-xl px-2.5 py-1 text-[11px] font-medium"
+                      >
+                        <Power className="h-3 w-3" />
+                        <span>{activeMounted.disabled ? "启用" : "暂停"}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleUnmountDrive(activeMounted)}
+                        className="cg-btn-secondary flex items-center gap-1 rounded-xl px-2.5 py-1 text-[11px] font-medium text-rose-600 hover:border-rose-200 hover:bg-rose-50"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        <span>卸载</span>
+                      </button>
+                    </div>
+                  </div>
+                  <p
+                    className={`mt-1.5 text-[11px] leading-relaxed ${
+                      !activeMounted.disabled && activeMounted.status !== "work"
+                        ? "font-medium text-rose-600"
+                        : "cg-text-muted"
+                    }`}
+                  >
+                    状态：
+                    {activeMounted.disabled
+                      ? "已暂停"
+                      : activeMounted.status === "work"
+                        ? "已连接"
+                        : activeMounted.status_message ||
+                          `登录凭证失效或连接异常（${activeMounted.status}），请在下方重新扫码或更新授权令牌`}
+                    {activeMounted.show_on_home === false ? " · 已隐藏" : ""}
+                  </p>
+                </div>
+              )}
+
+              {/* ==================== 1. 阿里云盘向导 ==================== */}
+              {brand === "aliyun" && (
+                <div className="space-y-4">
+                  <div className="cg-card rounded-2xl p-3.5 text-xs leading-relaxed">
+                    <div className="cg-text flex items-center gap-2 font-semibold">
+                      <ShieldCheck className="cg-text h-4 w-4 shrink-0" />
+                      <span>阿里云盘 · 国内高速直连</span>
+                    </div>
+                    <p className="cg-text-muted mt-1">
+                      开启 VPN 时也会保持国内宽带直连速度。
+                    </p>
+                  </div>
+
+                  <div>
+                    <label className="cg-text-strong mb-1.5 block text-xs font-medium">
+                      1. 选择空间
+                    </label>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      {(
+                        [
+                          ["resource", "资源库 (推荐)", "支持分享与播放"],
+                          ["backup", "备份盘", "个人备份空间"],
+                        ] as const
+                      ).map(([val, title, desc]) => (
+                        <button
+                          key={val}
+                          type="button"
+                          onClick={() => setAliDriveType(val)}
+                          className={`cg-tap rounded-2xl border p-3 text-left ${
+                            aliDriveType === val
+                              ? "liquid-glass border-[var(--cg-ink)]"
+                              : "cg-divider bg-white/70"
+                          }`}
+                        >
+                          <div className="cg-text text-xs font-semibold">{title}</div>
+                          <div className="cg-text-muted mt-0.5 text-[11px]">
+                            {desc}
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="cg-text-strong mb-1.5 block text-xs font-medium">
+                      2. 填入授权令牌
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => openExternal("https://api.oplist.org/")}
+                      className="cg-btn-secondary mb-2.5 flex w-full items-center justify-center gap-2 rounded-2xl py-2.5 text-xs font-medium"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      <span>前往获取阿里云盘令牌</span>
+                    </button>
+
+                    <div className="relative">
+                      <textarea
+                        rows={3}
+                        value={aliRefreshToken}
+                        onChange={(e) => setAliRefreshToken(e.target.value)}
+                        placeholder="粘贴获取到的令牌"
+                        className="cg-well w-full rounded-2xl p-3 pr-20 font-mono text-xs"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => pasteFromClipboard(setAliRefreshToken)}
+                        className="cg-btn-secondary absolute right-2.5 bottom-2.5 flex items-center gap-1 rounded-xl px-2.5 py-1 text-[11px]"
+                      >
+                        <ClipboardPaste className="h-3 w-3" />
+                        <span>粘贴</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="cg-card rounded-2xl">
+                    <button
+                      type="button"
+                      onClick={() => setAliShowAdv(!aliShowAdv)}
+                      className="cg-tap cg-text-muted flex w-full items-center justify-between px-4 py-2.5 text-xs hover:opacity-100"
+                    >
+                      <span>高级选项</span>
+                      <ChevronDown
+                        className={`h-4 w-4 transition-transform ${
+                          aliShowAdv ? "rotate-180" : ""
+                        }`}
+                      />
+                    </button>
+                    {aliShowAdv && (
+                      <div className="cg-divider space-y-2.5 border-t px-4 py-3 text-xs">
+                        <div>
+                          <label className="cg-text-muted">
+                            根目录 ID（默认 root）
+                          </label>
+                          <input
+                            value={aliRootFolder}
+                            onChange={(e) => setAliRootFolder(e.target.value)}
+                            className="cg-well mt-1 w-full rounded-xl px-3 py-1.5 text-xs"
+                          />
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <input
+                            value={aliClientId}
+                            onChange={(e) => setAliClientId(e.target.value)}
+                            placeholder="Client ID (可选)"
+                            className="cg-well rounded-xl px-3 py-1.5 text-xs"
+                          />
+                          <input
+                            type="password"
+                            value={aliClientSecret}
+                            onChange={(e) => setAliClientSecret(e.target.value)}
+                            placeholder="Client Secret"
+                            className="cg-well rounded-xl px-3 py-1.5 text-xs"
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={handleMountAliyun}
+                    className="cg-btn-primary flex w-full items-center justify-center gap-2 rounded-2xl py-3 text-sm font-semibold disabled:opacity-55"
+                  >
+                    {submitting ? (
+                      <>
+                        <DirectoryReadLoader variant="ring" size={16} />
+                        <span>连接中...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Cloud className="h-4 w-4" />
+                        <span>连接阿里云盘</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
+
+              {/* ==================== 2. 夸克网盘向导 ==================== */}
+              {brand === "quark" && (
+                <div className="space-y-4">
+                  <div className="liquid-pill-track relative grid grid-cols-2 rounded-2xl p-1">
+                    <div
+                      style={{
+                        width: "calc((100% - 8px) / 2)",
+                        transform: `translate3d(${quarkMode === "qr" ? 0 : 100}%, 0, 0)`,
+                        transition: "transform 200ms cubic-bezier(0.22, 1, 0.36, 1)",
+                      }}
+                      className="liquid-glass pointer-events-none absolute top-1 bottom-1 left-1 rounded-xl"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setQuarkMode("qr")}
+                      className={`cg-tap relative z-10 flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs ${
+                        quarkMode === "qr" ? "cg-text font-semibold" : "cg-text-muted"
+                      }`}
+                    >
+                      <QrCode className="h-3.5 w-3.5" />
+                      <span>扫码登录</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setQuarkMode("cookie")}
+                      className={`cg-tap relative z-10 flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs ${
+                        quarkMode === "cookie"
+                          ? "cg-text font-semibold"
+                          : "cg-text-muted"
+                      }`}
+                    >
+                      <KeyRound className="h-3.5 w-3.5" />
+                      <span>Cookie 登录</span>
+                    </button>
+                  </div>
+
+                  {quarkMode === "qr" ? (
+                    <div className="cg-card flex flex-col items-center rounded-3xl p-5 text-center">
+                      <div className="cg-card relative flex h-48 w-48 items-center justify-center rounded-3xl bg-white p-3.5">
+                        {qrLoading ? (
+                          <DirectoryReadLoader
+                            variant="waveform"
+                            size={28}
+                            className="cg-text"
+                          />
+                        ) : qrData ? (
+                          <QRCodeSVG value={qrData.qr_url} size={164} level="M" />
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={startQuarkQr}
+                            className="cg-tap cg-text flex flex-col items-center gap-2 text-xs font-semibold"
+                          >
+                            <RefreshCw className="h-7 w-7" />
+                            <span>点击生成二维码</span>
+                          </button>
+                        )}
+                      </div>
+
+                      <p className="cg-text mt-3.5 text-xs font-medium">{qrHint}</p>
+                      <p className="cg-text-muted mt-1 text-[11px]">
+                        扫码确认后将自动提取全套 Cookie 并挂载至 /quark
+                      </p>
+
+                      <button
+                        type="button"
+                        onClick={startQuarkQr}
+                        disabled={qrLoading}
+                        className="cg-btn-secondary mt-3 flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-medium"
+                      >
+                        <RefreshCw
+                          className={`h-3.5 w-3.5 ${qrLoading ? "animate-spin" : ""}`}
+                        />
+                        <span>刷新二维码</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="space-y-3.5">
+                      <div className="cg-card cg-text-muted space-y-1.5 rounded-2xl p-3.5 text-xs">
+                        <div className="cg-text flex items-center justify-between font-semibold">
+                          <span>浏览器提取 Cookie 指引</span>
+                          <button
+                            type="button"
+                            onClick={() => openExternal("https://pan.quark.cn/")}
+                            className="cg-tap cg-text flex items-center gap-1 text-[11px] underline"
+                          >
+                            <span>打开网页版夸克</span>
+                            <ExternalLink className="h-3 w-3" />
+                          </button>
+                        </div>
+                        <p>
+                          1. 电脑浏览器登录{" "}
+                          <code className="cg-text font-semibold">pan.quark.cn</code> 按{" "}
+                          <kbd className="cg-ink-tint cg-text rounded px-1.5">F12</kbd>{" "}
+                          打开网络面板。
+                        </p>
+                        <p>
+                          2. 刷新页面并点击{" "}
+                          <code className="cg-text font-semibold">sort?pr=ucpro</code>{" "}
+                          请求，复制请求标头中的完整{" "}
+                          <code className="cg-text font-semibold">Cookie</code>。
+                        </p>
+                      </div>
+
+                      <div className="relative">
+                        <textarea
+                          rows={4}
+                          value={quarkCookie}
+                          onChange={(e) => setQuarkCookie(e.target.value)}
+                          placeholder="在此粘贴包含 __puus=... 的完整夸克网盘 Cookie"
+                          className="cg-well w-full rounded-2xl p-3 pr-20 font-mono text-xs"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => pasteFromClipboard(setQuarkCookie)}
+                          className="cg-btn-secondary absolute right-2.5 bottom-2.5 flex items-center gap-1 rounded-xl px-2.5 py-1 text-[11px]"
+                        >
+                          <ClipboardPaste className="h-3 w-3" />
+                          <span>粘贴</span>
+                        </button>
+                      </div>
+
+                      <div>
+                        <label className="cg-text-muted text-xs">
+                          根目录 ID（默认 0 代表全部文件）
+                        </label>
+                        <input
+                          value={quarkRootFolder}
+                          onChange={(e) => setQuarkRootFolder(e.target.value)}
+                          className="cg-well mt-1 w-full rounded-xl px-3 py-1.5 text-xs"
+                        />
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={submitting}
+                        onClick={handleMountQuarkCookie}
+                        className="cg-btn-primary flex w-full items-center justify-center gap-2 rounded-2xl py-3 text-sm font-semibold disabled:opacity-55"
+                      >
+                        {submitting ? (
+                          <>
+                            <DirectoryReadLoader variant="ring" size={16} />
+                            <span>正在挂载夸克网盘...</span>
+                          </>
+                        ) : (
+                          <>
+                            <HardDrive className="h-4 w-4" />
+                            <span>立即挂载夸克网盘 (/quark)</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* ==================== 3. Google Drive 自有客户端一键闭环授权向导 ==================== */}
+              {brand === "gdrive" && (
+                <div className="space-y-3.5">
+                  <div className="cg-card flex items-center justify-between gap-2 rounded-2xl p-3.5 text-xs">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      {gdriveReachable ? (
+                        <Wifi className="cg-text h-4 w-4 shrink-0" />
+                      ) : (
+                        <WifiOff className="cg-text-muted h-4 w-4 shrink-0" />
+                      )}
+                      <div className="min-w-0">
+                        <div className="cg-text truncate font-semibold">
+                          {engineStatus?.google_drive.pill_text ??
+                            "未检测到 VPN · 谷歌网盘待连接"}
+                        </div>
+                        <div className="cg-text-muted truncate text-[11px]">
+                          {gdriveReachable
+                            ? "Google API 连通正常，可发起浏览器授权"
+                            : "授权与访问前请先开启系统 VPN"}
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={onRefreshProbe}
+                      className="cg-btn-secondary shrink-0 rounded-xl px-2.5 py-1 text-[11px] font-medium"
+                    >
+                      重测
+                    </button>
+                  </div>
+
+                  <div className="cg-card rounded-2xl p-3.5 text-xs leading-relaxed">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="cg-text font-semibold">
+                        自有 Google OAuth 客户端 · 本地闭环授权
+                      </span>
+                      <span className="cg-ink-tint cg-text rounded-full px-2 py-0.5 text-[10px] font-medium">
+                        稳定免受限
+                      </span>
+                    </div>
+                    <p className="cg-text-muted mt-1 text-[11px]">
+                      在 Google Cloud Console 创建类型为{" "}
+                      <b className="cg-text">桌面应用 (Desktop app)</b> 的 OAuth 客户端
+                      ID，填入下方后点击一键闭环授权，系统将拉起外部浏览器并在授权后自动捕获令牌完成挂载。
+                    </p>
+                  </div>
+
+                  <div className="space-y-2">
+                    <label className="cg-text-strong block text-xs font-medium">
+                      1. 填写 OAuth 客户端凭据
+                    </label>
+                    <div className="relative">
+                      <input
+                        value={gdClientId}
+                        onChange={(e) => setGdClientId(e.target.value)}
+                        placeholder="Google OAuth Client ID (xxx.apps.googleusercontent.com)"
+                        className="cg-well w-full rounded-xl py-2.5 pr-16 pl-3 text-xs"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => pasteFromClipboard(setGdClientId)}
+                        className="cg-btn-secondary absolute top-1/2 right-2 -translate-y-1/2 rounded-lg px-2 py-1 text-[11px]"
+                      >
+                        粘贴
+                      </button>
+                    </div>
+
+                    <div className="relative">
+                      <input
+                        type="password"
+                        value={gdClientSecret}
+                        onChange={(e) => setGdClientSecret(e.target.value)}
+                        placeholder="Google OAuth Client Secret (如 GOCSPX-...)"
+                        className="cg-well w-full rounded-xl py-2.5 pr-16 pl-3 text-xs"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => pasteFromClipboard(setGdClientSecret)}
+                        className="cg-btn-secondary absolute top-1/2 right-2 -translate-y-1/2 rounded-lg px-2 py-1 text-[11px]"
+                      >
+                        粘贴
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    <label className="cg-text-strong block text-xs font-medium">
+                      2. 浏览器闭环授权或手动粘贴 Refresh Token
+                    </label>
+
+                    <button
+                      type="button"
+                      disabled={gdStartingLoopback || submitting}
+                      onClick={handleStartGoogleLoopback}
+                      className="cg-btn-secondary flex w-full items-center justify-center gap-2 rounded-2xl py-3 text-xs font-semibold disabled:opacity-55"
+                    >
+                      {gdStartingLoopback ? (
+                        <>
+                          <GdriveAuthLoader variant="orbit" size={17} />
+                          <span>正在启动回调监听并唤起浏览器...</span>
+                        </>
+                      ) : isWaitingLoopback ? (
+                        <>
+                          <GdriveAuthLoader variant="quantum" size={17} />
+                          <span>等待外部浏览器授权回调中（点击可重开）</span>
+                        </>
+                      ) : (
+                        <>
+                          <ExternalLink className="h-3.5 w-3.5" />
+                          <span>拉起浏览器一键闭环授权并自动挂载</span>
+                        </>
+                      )}
+                    </button>
+
+                    {gdLoopbackSession && (
+                      <div className="cg-card space-y-2.5 rounded-2xl p-3 text-xs">
+                        <div className="cg-text flex items-center gap-2">
+                          <GdriveAuthLoader
+                            variant="orbit"
+                            size={15}
+                            className="cg-text"
+                          />
+                          <span className="text-[11px] leading-relaxed">
+                            {gdLoopbackMsg ||
+                              `本地回调 127.0.0.1:${gdLoopbackSession.port} 后台保活监听中...`}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openExternal(gdLoopbackSession.auth_url)}
+                            className="cg-btn-secondary flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-[11px] font-medium"
+                          >
+                            <ExternalLink className="h-3 w-3" />
+                            <span>重新打开浏览器</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const ok = await copyTextSafe(
+                                gdLoopbackSession.auth_url
+                              );
+                              onToast(
+                                ok
+                                  ? "已复制授权链接，可粘贴至手机浏览器打开"
+                                  : "复制失败，请点击重新打开浏览器"
+                              );
+                            }}
+                            className="cg-btn-secondary flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-[11px] font-medium"
+                          >
+                            <Copy className="h-3 w-3" />
+                            <span>复制授权链接</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleCancelGoogleLoopback}
+                            className="cg-btn-secondary ml-auto rounded-xl px-2.5 py-1.5 text-[11px]"
+                          >
+                            取消等待
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="relative">
+                      <input
+                        value={gdRefreshToken}
+                        onChange={(e) => setGdRefreshToken(e.target.value)}
+                        placeholder="授权成功后自动填入，或手动粘贴 Refresh Token (1//0...)"
+                        className="cg-well w-full rounded-xl py-2.5 pr-16 pl-3 font-mono text-xs"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => pasteFromClipboard(setGdRefreshToken)}
+                        className="cg-btn-secondary absolute top-1/2 right-2 -translate-y-1/2 rounded-lg px-2 py-1 text-[11px]"
+                      >
+                        粘贴
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="cg-text-muted text-xs">
+                      根目录 ID（默认 root 代表整个云端硬盘）
+                    </label>
+                    <input
+                      value={gdRootFolder}
+                      onChange={(e) => setGdRootFolder(e.target.value)}
+                      className="cg-well mt-1 w-full rounded-xl px-3 py-2 text-xs"
+                    />
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={handleMountGdriveManual}
+                    className="cg-btn-primary flex w-full items-center justify-center gap-2 rounded-2xl py-3 text-sm font-semibold disabled:opacity-55"
+                  >
+                    {submitting ? (
+                      <>
+                        <GdriveAuthLoader variant="quantum" size={17} />
+                        <span>正在验证并挂载 Google Drive...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Cloud className="h-4 w-4" />
+                        <span>立即挂载 Google Drive (/gdrive)</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
+
+              {/* ==================== 4. 百度网盘后台授权 & 通用多网盘中心 ==================== */}
+              {brand === "more" && (
+                <div className="space-y-4 text-xs">
+                  {/* A. 已挂载全网盘主页显示控制总表 */}
+                  {drives.length > 0 && (
+                    <div className="cg-card space-y-2.5 rounded-2xl p-3.5">
+                      <div className="flex items-center justify-between">
+                        <span className="cg-text font-semibold">
+                          已接入网盘 · 主页显示权限总控
+                        </span>
+                        <span className="cg-text-muted text-[10px]">
+                          隐藏后仅后台保活可转存
+                        </span>
+                      </div>
+                      <div className="space-y-1.5">
+                        {drives.map((d) => {
+                          const visible = d.show_on_home !== false;
+                          return (
+                            <div
+                              key={d.id}
+                              className="cg-well flex items-center justify-between gap-2 rounded-xl px-3 py-2"
+                            >
+                              <div className="flex min-w-0 items-center gap-2.5">
+                                <DriveBrandIcon kind={d.kind} size={20} />
+                                <div className="min-w-0">
+                                  <div className="cg-text truncate font-semibold">
+                                    {d.remark || d.mount_path}{" "}
+                                    <span className="cg-text-muted font-mono text-[10px]">
+                                      ({d.mount_path})
+                                    </span>
+                                  </div>
+                                  <div className="cg-text-muted text-[10px]">
+                                    {d.driver} ·{" "}
+                                    {visible ? "在主页显示" : "隐藏 (仅后台保活)"}
+                                  </div>
+                                </div>
+                              </div>
+                              <div className="flex shrink-0 items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleHomeVisibility(d)}
+                                  className={`cg-tap inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[10px] font-semibold ${
+                                    visible ? "cg-btn-primary" : "cg-btn-secondary"
+                                  }`}
+                                >
+                                  {visible ? (
+                                    <>
+                                      <Eye className="h-3 w-3" />
+                                      <span>主页显示</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <EyeOff className="h-3 w-3" />
+                                      <span>后台保活</span>
+                                    </>
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleUnmountDrive(d)}
+                                  className="cg-btn-secondary rounded-lg p-1.5"
+                                  title="卸载"
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* B. 百度网盘：登录给权限（不在主页占位，直接解析下载转存至阿里/夸克/谷歌） */}
+                  <div className="cg-card space-y-3 rounded-2xl p-3.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="cg-text flex items-center gap-1.5 font-semibold">
+                          <ShieldCheck className="h-4 w-4 shrink-0" />
+                          <span>百度网盘 · 仅登录给权限（支持分享转存）</span>
+                        </div>
+                        <p className="cg-text-muted mt-1 text-[11px] leading-relaxed">
+                          无需把百度网盘放到主页，只需在此登录保存权限，即可在顶栏「入盘」中解析任意百度网盘分享链接并高速转存至阿里、夸克或 Google Drive。
+                        </p>
+                      </div>
+                      {baiduAuth?.configured && (
+                        <span className="cg-ink-badge shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold">
+                          已授权
+                        </span>
+                      )}
+                    </div>
+
+                    {baiduAuth?.configured && (
+                      <div className="cg-well flex items-center justify-between rounded-xl px-3 py-2 text-[11px]">
+                        <span className="cg-text font-medium">
+                          当前账号：{baiduAuth.nickname || "百度网盘用户"}{" "}
+                          {baiduAuth.vip_label ? `· ${baiduAuth.vip_label}` : ""}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const st = await invoke<BaiduAuthStatus>("baidu_clear_auth");
+                            setBaiduAuth(st);
+                            onToast("已退出百度网盘后台授权");
+                          }}
+                          className="cg-text-muted underline"
+                        >
+                          退出
+                        </button>
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={baiduBusy}
+                      onClick={() => void handleOpenBaiduAuthLogin()}
+                      className="cg-btn-primary flex w-full items-center justify-center gap-2 rounded-2xl py-2.5 text-xs font-semibold disabled:opacity-50"
+                    >
+                      {baiduBusy ? (
+                        <DirectoryReadLoader variant="ring" size={15} />
+                      ) : (
+                        <KeyRound className="h-4 w-4" />
+                      )}
+                      <span>
+                        {baiduAuth?.configured
+                          ? "重新登录更新百度网盘权限"
+                          : "一键内嵌登录百度网盘给权限"}
+                      </span>
+                    </button>
+
+                    <div className="flex gap-2">
+                      <input
+                        value={baiduCookieInput}
+                        onChange={(e) => setBaiduCookieInput(e.target.value)}
+                        placeholder="或手动粘贴包含 BDUSS=... 的百度 Cookie"
+                        className="cg-well min-w-0 flex-1 rounded-xl px-3 py-1.5 font-mono text-[11px]"
+                      />
+                      {baiduCookieInput.trim() && (
+                        <button
+                          type="button"
+                          disabled={baiduBusy}
+                          onClick={() => void handleSaveBaiduManualCookie()}
+                          className="cg-btn-secondary shrink-0 rounded-xl px-3 py-1.5 font-semibold"
+                        >
+                          保存
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* C. 通用多网盘挂载中心（123云盘 / 115 / OneDrive / 天翼 / PikPak / WebDAV 等） */}
+                  <div className="cg-card space-y-3 rounded-2xl p-3.5">
+                    <div className="flex items-center gap-2">
+                      <Layers className="cg-text h-4 w-4 shrink-0" />
+                      <div>
+                        <div className="cg-text font-semibold">
+                          添加任意通用网盘驱动
+                        </div>
+                        <div className="cg-text-muted text-[11px]">
+                          支持 123云盘 / 115 / OneDrive / 天翼 / PikPak / WebDAV / 百度网盘 等全部驱动
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="space-y-2">
+                      <div>
+                        <label className="cg-text-muted text-[11px]">
+                          选择网盘类型
+                        </label>
+                        <select
+                          value={selectedDriverName}
+                          onChange={(e) => handleChangeDriverTemplate(e.target.value)}
+                          className="cg-well mt-1 w-full rounded-xl px-3 py-2 text-xs"
+                        >
+                          {driverTemplates.map((tpl) => (
+                            <option key={tpl.driver_name} value={tpl.driver_name}>
+                              {tpl.label} ({tpl.driver_name})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="cg-text-muted text-[11px]">
+                            挂载路径
+                          </label>
+                          <input
+                            value={genericMountPath}
+                            onChange={(e) => setGenericMountPath(e.target.value)}
+                            placeholder="/123"
+                            className="cg-well mt-1 w-full rounded-xl px-3 py-1.5 font-mono text-xs"
+                          />
+                        </div>
+                        <div>
+                          <label className="cg-text-muted text-[11px]">
+                            显示名称
+                          </label>
+                          <input
+                            value={genericRemark}
+                            onChange={(e) => setGenericRemark(e.target.value)}
+                            placeholder="网盘备注名"
+                            className="cg-well mt-1 w-full rounded-xl px-3 py-1.5 text-xs"
+                          />
+                        </div>
+                      </div>
+
+                      {/* 是否允许显示在主页开关 */}
+                      <button
+                        type="button"
+                        onClick={() => setGenericShowOnHome((v) => !v)}
+                        className="cg-well cg-tap flex w-full items-center justify-between rounded-xl px-3 py-2 text-left"
+                      >
+                        <div>
+                          <div className="cg-text font-semibold">
+                            允许该网盘出现在主页与顶栏
+                          </div>
+                          <div className="cg-text-muted text-[10px]">
+                            {genericShowOnHome
+                              ? "当前：挂载后直接显示在主页胶囊与根目录"
+                              : "当前：隐藏仅后台保活（不占主页，仍可作为转存目标）"}
+                          </div>
+                        </div>
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${
+                            genericShowOnHome ? "cg-ink-badge" : "cg-btn-secondary"
+                          }`}
+                        >
+                          {genericShowOnHome ? "显示" : "隐藏"}
+                        </span>
+                      </button>
+
+                      {/* 动态驱动参数 */}
+                      {currentGenericTpl && currentGenericTpl.fields.length > 0 && (
+                        <div className="cg-well max-h-56 space-y-2 overflow-y-auto rounded-xl p-2.5">
+                          {currentGenericTpl.fields
+                            .filter(
+                              (f) =>
+                                f.required ||
+                                [
+                                  "cookie",
+                                  "refresh_token",
+                                  "username",
+                                  "password",
+                                  "address",
+                                  "root_folder_id",
+                                  "root_folder_path",
+                                  "client_id",
+                                  "client_secret",
+                                ].includes(f.name)
+                            )
+                            .map((f) => {
+                              const val = genericFields[f.name];
+                              if (f.field_type === "bool") {
+                                return (
+                                  <label
+                                    key={f.name}
+                                    className="flex items-center justify-between gap-2 rounded-lg bg-white/80 px-2.5 py-1.5"
+                                  >
+                                    <span className="cg-text font-mono text-[11px]">
+                                      {f.name}
+                                    </span>
+                                    <input
+                                      type="checkbox"
+                                      checked={Boolean(val)}
+                                      onChange={(e) =>
+                                        setGenericFields((prev) => ({
+                                          ...prev,
+                                          [f.name]: e.target.checked,
+                                        }))
+                                      }
+                                    />
+                                  </label>
+                                );
+                              }
+                              if (f.field_type === "select" && f.options) {
+                                const opts = f.options
+                                  .split(",")
+                                  .map((s) => s.trim())
+                                  .filter(Boolean);
+                                return (
+                                  <div key={f.name}>
+                                    <label className="cg-text-muted font-mono text-[10px]">
+                                      {f.name} {f.required ? "*" : ""}
+                                    </label>
+                                    <select
+                                      value={String(val ?? "")}
+                                      onChange={(e) =>
+                                        setGenericFields((prev) => ({
+                                          ...prev,
+                                          [f.name]: e.target.value,
+                                        }))
+                                      }
+                                      className="mt-0.5 w-full rounded-lg border border-black/10 bg-white px-2.5 py-1.5 text-xs"
+                                    >
+                                      {opts.map((o) => (
+                                        <option key={o} value={o}>
+                                          {o}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                );
+                              }
+                              return (
+                                <div key={f.name}>
+                                  <label className="cg-text-muted flex items-center justify-between text-[10px]">
+                                    <span className="font-mono">
+                                      {f.name} {f.required ? "*" : ""}
+                                    </span>
+                                    {f.help && (
+                                      <span className="max-w-[200px] truncate opacity-75">
+                                        {f.help}
+                                      </span>
+                                    )}
+                                  </label>
+                                  <input
+                                    type={
+                                      f.name.includes("password") ||
+                                      f.name.includes("secret")
+                                        ? "password"
+                                        : "text"
+                                    }
+                                    value={String(val ?? "")}
+                                    onChange={(e) =>
+                                      setGenericFields((prev) => ({
+                                        ...prev,
+                                        [f.name]: e.target.value,
+                                      }))
+                                    }
+                                    placeholder={f.help || `输入 ${f.name}`}
+                                    className="mt-0.5 w-full rounded-lg border border-black/10 bg-white px-2.5 py-1.5 font-mono text-xs focus:outline-none"
+                                  />
+                                </div>
+                              );
+                            })}
+                        </div>
+                      )}
+
+                      <button
+                        type="button"
+                        disabled={submitting}
+                        onClick={handleMountGenericSubmit}
+                        className="cg-btn-primary mt-1 flex w-full items-center justify-center gap-2 rounded-2xl py-2.5 text-xs font-semibold disabled:opacity-50"
+                      >
+                        {submitting ? (
+                          <DirectoryReadLoader variant="ring" size={15} />
+                        ) : (
+                          <Cloud className="h-4 w-4" />
+                        )}
+                        <span>立即挂载 {genericRemark || selectedDriverName}</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          </motion.aside>
+        </>
+      )}
+    </AnimatePresence>
+  );
+});

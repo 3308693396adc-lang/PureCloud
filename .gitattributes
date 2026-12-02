@@ -1,0 +1,47 @@
+# =============================================================================
+# PureCloud Git 属性规则 (.gitattributes)
+# =============================================================================
+
+* text=auto eol=lf
+
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+*.iss text eol=crlf
+*.rc  text eol=crlf
+
+*.sh text eol=lf
+gradlew text eol=lf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.icns binary
+*.ttf binary
+*.otf binary
+*.woff binary
+*.woff2 binary
+*.so binary
+*.dll binary
+*.exe binary
+*.jar binary
+*.aar binary
+*.apk binary
+*.aab binary
+*.zip binary
+*.tar binary
+*.gz binary
+*.7z binary
+*.db binary
+*.sqlite binary
+*.sqlite3 binary
+*.jks binary
+*.keystore binary
+*.p12 binary
+*.pfx binary
+*.lineage binary
+*.dpapi binary
+*.enc binary
