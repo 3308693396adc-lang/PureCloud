@@ -1826,9 +1826,7 @@ impl MediaGateway {
                     // 默认起播源：
                     // - Android 端内置原生 Media3+FFmpeg 内核直接优先原画母片；
                     // - 桌面 WebView2 对原生 MP4/WEBM/MOV 直接原画直通；对 MKV/HEVC/AC3 优先内置 FFmpeg 零转码无损原画秒拖通道！
-                    let default_id = if cfg!(target_os = "android") {
-                        "svip_raw".to_string()
-                    } else if quark_web_friendly {
+                    let default_id = if cfg!(target_os = "android") || quark_web_friendly {
                         "svip_raw".to_string()
                     } else {
                         #[cfg(not(target_os = "android"))]

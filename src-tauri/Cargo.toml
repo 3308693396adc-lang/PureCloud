@@ -55,3 +55,10 @@ panic = "abort"
 [features]
 # 生产构建必须启用（pnpm tauri build 会自动启用 tauri/custom-protocol 以内嵌 ../dist 前端资源）
 custom-protocol = ["tauri/custom-protocol"]
+
+[lints.clippy]
+# PS-BUG-009: 永久阻断高危内存安全、I/O 字节数忽略、重复条件分支与循环内建正则缺陷
+not_unsafe_ptr_arg_deref = "deny"
+unused_io_amount = "deny"
+if_same_then_else = "deny"
+regex_creation_in_loops = "deny"

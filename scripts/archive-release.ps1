@@ -33,6 +33,21 @@ if (-not $builtApk) {
     throw "未找到 Android Arm64 Release APK 产物"
 }
 
+# 1.5 强制发布身份、签名证书指纹、递增 versionCode 与纯净载荷硬门禁（未过物理拒绝覆盖 Release\cloud）
+$workspaceRoot = Split-Path -Parent $repoRoot
+$identityGuard = Join-Path $workspaceRoot "scripts\release_identity_guard.py"
+if (Test-Path $identityGuard) {
+    Write-Host "[ReleaseGate] 运行 PureCloud 发布身份与签名门禁校验..."
+    & python $identityGuard verify-apk --root $workspaceRoot --app cloud --apk $builtApk --require-strictly-greater-than-live
+    if ($LASTEXITCODE -ne 0) {
+        throw "发布门禁拦截：PureCloud APK 未通过包名/签名指纹/递增 versionCode/载荷校验，已中止覆盖 Release\cloud！"
+    }
+    & python $identityGuard verify-payload --root $workspaceRoot --app cloud --path $builtExe
+    if ($LASTEXITCODE -ne 0) {
+        throw "发布门禁拦截：PureCloud Windows 产物身份/载荷校验失败，已中止覆盖 Release\cloud！"
+    }
+}
+
 $exeName = "PureCloud-win64.exe"
 $apkName = "PureCloud-android-arm64.apk"
 

@@ -2135,7 +2135,8 @@ async fn run_bound_windows_command(
         .spawn()
         .map_err(|e| format!("启动媒体解析子进程失败: {e}"))?;
     if let (Some(ref j), Some(raw_handle)) = (&job, child.raw_handle()) {
-        let _ = j.assign_raw_handle(raw_handle as _);
+        // SAFETY: `child` was just spawned and stays alive across this call.
+        let _ = unsafe { j.assign_raw_handle(raw_handle as _) };
     }
 
     tokio::time::timeout(std::time::Duration::from_secs(35), child.wait_with_output())
@@ -2654,7 +2655,8 @@ impl ExternalJobRunner for DouyinAudioExtractRunner {
                     .spawn()
                     .map_err(|e| format!("启动 ffmpeg 音频提取失败: {e}"))?;
                 if let (Some(ref j), Some(rh)) = (&job, child.raw_handle()) {
-                    let _ = j.assign_raw_handle(rh as _);
+                    // SAFETY: `child` was just spawned and stays alive across this call.
+                    let _ = unsafe { j.assign_raw_handle(rh as _) };
                 }
                 let out = child
                     .wait_with_output()
@@ -2881,7 +2883,8 @@ impl ExternalJobRunner for WindowsYtDlpIngestRunner {
                     .spawn()
                     .map_err(|e| format!("启动 yt-dlp 下载进程失败: {e}"))?;
                 if let (Some(ref j), Some(raw_h)) = (&job, child.raw_handle()) {
-                    let _ = j.assign_raw_handle(raw_h as _);
+                    // SAFETY: `child` was just spawned and stays alive across this call.
+                    let _ = unsafe { j.assign_raw_handle(raw_h as _) };
                 }
 
                 let stdout = child.stdout.take().unwrap();

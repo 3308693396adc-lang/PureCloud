@@ -377,9 +377,10 @@ pub fn merge_two_recent_items(existing: &mut CloudRecentItem, incoming: CloudRec
         && (incoming_newer || incoming.playback_time.unwrap_or(0.0) > 0.5)
     {
         existing.source = "opened".to_string();
-    } else if incoming_newer && existing.source == "synced" {
-        existing.source = incoming.source;
-    } else if incoming_newer && existing.source != "opened" && incoming.source != "synced" {
+    } else if incoming_newer
+        && (existing.source == "synced"
+            || (existing.source != "opened" && incoming.source != "synced"))
+    {
         existing.source = incoming.source;
     }
 
@@ -410,14 +411,14 @@ pub fn merge_two_recent_items(existing: &mut CloudRecentItem, incoming: CloudRec
     }
 
     // 持久化本地截图与封面 Data URI 永不丢弃
-    if existing.last_frame_data_url.is_none() && incoming.last_frame_data_url.is_some() {
-        existing.last_frame_data_url = incoming.last_frame_data_url;
-    } else if incoming_newer && incoming.last_frame_data_url.is_some() {
+    if incoming.last_frame_data_url.is_some()
+        && (existing.last_frame_data_url.is_none() || incoming_newer)
+    {
         existing.last_frame_data_url = incoming.last_frame_data_url;
     }
-    if existing.cover_data_url.is_none() && incoming.cover_data_url.is_some() {
-        existing.cover_data_url = incoming.cover_data_url;
-    } else if incoming_newer && incoming.cover_data_url.is_some() {
+    if incoming.cover_data_url.is_some()
+        && (existing.cover_data_url.is_none() || incoming_newer)
+    {
         existing.cover_data_url = incoming.cover_data_url;
     }
 }

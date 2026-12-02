@@ -790,10 +790,9 @@ pub async fn sync_local_mounts_impl(
         let lower_mp = drv.mount_path.to_ascii_lowercase();
         let is_legacy_root = lower_mp == "/local";
         let is_sub_local = lower_mp.starts_with("/local/");
-        if is_legacy_root && !target_mounts.is_empty() {
-            let _ = toggle_mounted_drive(client, base_url, token, drv.id, false).await;
-            let _ = delete_mounted_drive(client, base_url, token, drv.id).await;
-        } else if is_sub_local && !seen_mount_paths.contains(&lower_mp) {
+        if (is_legacy_root && !target_mounts.is_empty())
+            || (is_sub_local && !seen_mount_paths.contains(&lower_mp))
+        {
             let _ = toggle_mounted_drive(client, base_url, token, drv.id, false).await;
             let _ = delete_mounted_drive(client, base_url, token, drv.id).await;
         }

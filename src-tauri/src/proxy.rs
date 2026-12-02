@@ -825,7 +825,8 @@ mod tests {
             let server = tokio::spawn(async move {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let mut buf = [0u8; 2048];
-                socket.read(&mut buf).await.unwrap();
+                let n = socket.read(&mut buf).await.unwrap();
+                assert!(n > 0, "expected non-empty HTTP probe request");
                 socket.write_all(format!("HTTP/1.1 {code} Test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
             });
             let result = probe_single_google_url(&client, &url, Duration::from_secs(1)).await;

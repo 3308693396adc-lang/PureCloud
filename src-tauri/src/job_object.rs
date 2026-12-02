@@ -53,20 +53,23 @@ mod imp {
         }
 
         pub fn assign_child(&self, child: &Child) -> Result<(), String> {
-            self.assign_raw_handle(child.as_raw_handle() as HANDLE)
+            // SAFETY: `child` is a live `std::process::Child`, so its raw handle is a valid Windows process handle.
+            unsafe { self.assign_raw_handle(child.as_raw_handle() as HANDLE) }
         }
 
-        pub fn assign_raw_handle(&self, proc_handle: HANDLE) -> Result<(), String> {
-            unsafe {
-                let ok = AssignProcessToJobObject(self.handle, proc_handle);
-                if ok == 0 {
-                    return Err(format!(
-                        "AssignProcessToJobObject 失败: OS Error {}",
-                        std::io::Error::last_os_error()
-                    ));
-                }
-                Ok(())
+        /// 将原始 Windows 进程句柄绑定到当前 Job Object。
+        ///
+        /// # Safety
+        /// 调用方必须保证 `proc_handle` 是有效且尚未关闭的 Windows 进程句柄。
+        pub unsafe fn assign_raw_handle(&self, proc_handle: HANDLE) -> Result<(), String> {
+            let ok = AssignProcessToJobObject(self.handle, proc_handle);
+            if ok == 0 {
+                return Err(format!(
+                    "AssignProcessToJobObject 失败: OS Error {}",
+                    std::io::Error::last_os_error()
+                ));
             }
+            Ok(())
         }
 
         pub fn is_supported() -> bool {

@@ -23,6 +23,9 @@ pub mod transfer;
 pub mod video_ingest;
 pub mod vpn_guard;
 
+#[cfg(test)]
+mod contract_golden_test;
+
 use baidu_transfer::BaiduAuthStatus;
 use base64::Engine as _;
 use cloud_recent::{CloudRecentItem, CloudRecentSyncReport};

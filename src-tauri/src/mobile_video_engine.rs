@@ -3516,6 +3516,7 @@ async fn resolve_generic_webpage_native(
     let ck = cookie_header_from_jar(&jar, &final_url);
     let mut variants = Vec::new();
     let mut saw_drm_only = false;
+    let hls_map_re = Regex::new(r#"#EXT-X-MAP:URI="([^"]+)""#).ok();
 
     for (idx, cand) in candidates.into_iter().take(10).enumerate() {
         if cand.kind == "hls" {
@@ -3568,7 +3569,7 @@ async fn resolve_generic_webpage_native(
 
             let mut detected_h = 1080u32;
             let mut detected_codec = cand.codec_hint.clone();
-            if let Ok(map_re) = Regex::new(r#"#EXT-X-MAP:URI="([^"]+)""#) {
+            if let Some(map_re) = hls_map_re.as_ref() {
                 if let Some(cap) = map_re.captures(&m3u8_txt) {
                     if let Some(map_m) = cap.get(1) {
                         if let Ok(init_u) = Url::parse(&cand.url).and_then(|b| b.join(map_m.as_str())) {

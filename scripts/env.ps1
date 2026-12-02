@@ -1,5 +1,6 @@
 ﻿# PureCloud 统一构建与运行环境变量注入脚本（严格固定在 F 盘，防污染 C 盘）
-$ErrorActionPreference = "Stop"
+# 注意：保持 Continue 避免 cargo / pnpm 正常 stderr 进度输出触发 PowerShell 假异常，由调用方显式校验 $LASTEXITCODE。
+$ErrorActionPreference = "Continue"
 
 $env:JAVA_HOME = "F:\dev\jdk17"
 $env:ANDROID_HOME = "F:\dev\android-sdk"

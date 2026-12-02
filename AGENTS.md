@@ -1,43 +1,36 @@
-# PureCloud Workspace Rules
+# PureCloud 开发、测试与发布规范 (AGENTS.md)
 
-## 1. Path & Portability Invariants (CRITICAL)
-- Project root MUST remain in `F:\Pure series\PureCloud`.
-- All build artifacts (portable Windows `.exe` and Android `.apk`) MUST be exported/copied to `F:\Pure series\PureCloud\Release` (`PureCloud.exe` and `PureCloud-android-arm64.apk`), AND the latest unversioned pair (`PureCloud-win64.exe` and `PureCloud-android-arm64.apk`) MUST be published to `F:\Pure series\Release\cloud`, moving any replaced older installers into `F:\Pure series\Release\cloud\旧版`.
-- Embedded OpenList runtime data, SQLite DB, and temp transfer buffers MUST use `F:\Pure series\PureCloud\Release\data` on Windows (and app-private `filesDir/openlist` on Android). NEVER write app data or caches to `C:\Users\...\AppData`.
-- Ensure the Windows Desktop contains the folder shortcut `Pure series.lnk` pointing to `F:\Pure series`.
+> 继承根级总纲 [../AGENTS.md](../AGENTS.md) 与统一同步契约 [../PURE_SERIES_SYNC_CONTRACT.md](../PURE_SERIES_SYNC_CONTRACT.md)。
 
-## 2. Tech Stack & Engine Architecture
-- Framework: **Tauri v2** (Rust 2021+) + **React 19 + TypeScript + Vite + Tailwind CSS + Framer Motion + Lucide Icons**.
-- Storage Core: **Embedded OpenList (`v4.2.9` or latest lite release)** running locally on `127.0.0.1:5244` (with automatic fallback port selection if occupied).
-  - **Windows**: Spawn `openlist.exe server --data <F:\Pure series\PureCloud\Release\data>` cleanly via Rust with Win32 Job Object binding so `openlist.exe` terminates immediately when the window closes (zero background orphan processes).
-  - **Android**: Bundle `openlist-android-arm64` as `jniLibs/arm64-v8a/libopenlist.so` (`android:extractNativeLibs="true"`), start via Kotlin `ProcessBuilder` inside an Android Foreground Service during active use/transfers, and shut down cleanly on exit.
+## 1. 不可变应用身份、签名与版本锁
+- **Android `applicationId`**：`com.cloudglass.app`（禁止修改）。
+- **Windows / Tauri `identifier`**：`com.cloudglass.app`（工程目录固定于 `F:\Pure series\PureCloud`）。
+- **Android 正式签名证书 SHA-256 锁**：`89b222e42433eef2220abd28218d53b41380fef57e804cfd340e2a9b429820c1`（别名 `cloudglass`）。
+  - 仓外工作目录：`%USERPROFILE%\.purecloud-release\`（凭据经 Windows DPAPI 或环境变量注入，严禁硬编码明文密码，严禁依赖 `.cache/`，严禁缺密钥静默产出未签名包）。
+- **版本号政策**：对外文件名保持简洁固定（`PureCloud-win64.exe`、`PureCloud-android-arm64.apk`），内部 `versionCode` 由 `release/build_history.json` 单调递增分配（严格 `> 1000000`），确保 Android 原地无损覆盖升级。
 
-## 3. VPN & Split-Proxy Routing
-- User manually enables VPN on Windows/Android when using Google Drive.
-- On Windows, Rust MUST inspect Registry `HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings` (`ProxyEnable` & `ProxyServer`) plus an optional manual proxy field in Settings.
-- When a local proxy is detected, inject `HTTP_PROXY` and `HTTPS_PROXY` into the OpenList child process AND strictly enforce `NO_PROXY="localhost,127.0.0.1,.aliyundrive.com,.alipan.com,.quark.cn,.uc.cn"` so Aliyun Drive and Quark Drive always run direct at full domestic speed.
-- Probe Google Drive reachability non-blockingly: if VPN is off, show a subtle glass status pill ("未检测到 VPN · 谷歌网盘待连接") while keeping Aliyun & Quark fully responsive.
+## 2. 架构墙、同步契约与核心业务红线
+- **零 AppData 污染**：Windows 运行态数据、SQLite DB、OpenList 缓存必须位于 `F:\Pure series\PureCloud\Release\data`（Android 位于 `filesDir/openlist`），严禁写入 `C:\Users\...\AppData` 或调用 `dirs::data_dir`。
+- **进程与网络隔离**：Windows 子进程 `openlist.exe` / `ffmpeg` / `yt-dlp` 必须通过 `WinJobObject` 绑定销毁；国内网盘（夸克、阿里云盘）强制走 `NO_PROXY` 满速直连，外网 Google Drive 自动感知系统/手动代理。
+- **SyncHub 跨端契约锁**：`/v1/health`、`MountedDriveSummary`（`kind`/`status`/`disabled`/`status_message`）、对象型 `auth_warnings`、`/v1/fs/list?refresh=1`、`/v1/sync/watch` 持久化单调 `revision` 及 `since_rev > current_rev` 立即自愈，受 `contracts/golden_fixtures/` 与 `contract_golden_test.rs` 双向锁保护。
+- **UI 性能红线**：严禁引入 `backdrop-filter: blur(...)`、`-webkit-backdrop-filter` 或 Tailwind `backdrop-blur-*`；主页零常驻同步闪烁组件；仅对 `transform`/`opacity` 做高频动画。
+- **Rust 编译质量门禁**：`src-tauri/Cargo.toml` 已将 `not_unsafe_ptr_arg_deref`、`unused_io_amount`、`if_same_then_else`、`regex_creation_in_loops` 设为 `deny`，禁止新增 `#[allow(...)]` 绕过。
 
-## 4. Apple Liquid Glass UI & 120Hz Performance Specification
-- Implement **Pure White Base · Clear Optical Liquid Glass · Dynamic Ink Accent (纯净白底 · 清透无色光学液态玻璃 · 可替换主色黑字/黑图标)** aesthetics:
-  - **Fixed Pure White Base & Dark System Icons**: Keep global page canvas fixed to crisp porcelain white (`#FFFFFF` to `#F8F9FA`) with dark Android status/navigation bar icons (`isAppearanceLightStatusBars = true`).
-  - **Zero Frosted Blur**: Strictly NO `backdrop-filter: blur(...)`, `-webkit-backdrop-filter`, or Tailwind `backdrop-blur-*`, and NO colorful neon background blobs.
-  - **Clear Colorless Crystal Lens Optics**: Rely on pure-white specular rim highlights, subtle water-droplet `inset` refraction shadows, soft ambient elevation shadows (`rgba(0,0,0,0.06)`), and lightweight `color-interpolation-filters="sRGB"` SVG edge refraction (`feTurbulence` + `feDisplacementMap`) strictly limited to persistent floating shells (top nav pill, floating Transfer Basket, drawers/modals — NEVER per file row).
-  - **Dynamic Ink / Accent Color Engine**: Default all titles, file/drive names, line icons, active pill indicators, and primary actions to crisp Obsidian Black (`#09090B`), with secondary labels (`60%`) and dividers (`10%~12%`) derived via `--cg-ink` / `--cg-ink-rgb` alpha channels. Support instant live switching and persistent saving in **Settings -> Appearance (外观设置)** with 6 presets (`#09090B` 纯正曜石黑, `#3A3A3C` 深空钛灰, `#0047AB` 克莱因蓝, `#0F5132` 松石墨绿, `#721C24` 勃艮第酒红, `#4A148C` 皇家暗紫) plus custom Color Picker + HEX input with automatic white-background contrast protection.
-  - **Native 120Hz Fluidity**: Animate ONLY `transform` and `opacity` (no `layout`/`layoutId` reflow or `height`/`box-shadow` frame animations), unlock Android 120Hz refresh rate + hardware layer WebView, enforce `touch-action: manipulation` with `<80ms` `scale(0.97)` tap feedback, virtualize file lists with LRU instant directory cache (Stale-While-Revalidate + prefetch), and throttle Rust transfer progress IPC to `100ms~150ms`.
+## 3. 日常分层快测命令（开发内环）
+- **自动分层校验（推荐）**：
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File "..\scripts\verify.ps1" -Project cloud -Auto
+  ```
+- **单端快速检查命令**：
+  - 前端类型检查：`pnpm exec tsc --noEmit`
+  - Rust 严格静态分析：`cargo clippy --manifest-path src-tauri/Cargo.toml --lib --bins --tests --no-deps`
+  - Rust 单测与契约对拍：`cargo test --manifest-path src-tauri/Cargo.toml --lib --bins`
+  - Go 桥接测试：`cd tsbridge; go test ./...`
+- 日常改码与调试**禁止**无脑触发双端 Release 全量打包。
 
-## 5. Cross-Cloud Safe Move & Core Features
-- Single-pane clean file browser with drive filter pills (全部 / 阿里云盘 / 夸克网盘 / Google Drive), breadcrumb bar, grid/list toggle, and instant media preview (image lightbox + streaming video/audio).
-- **Transfer Basket**: Collect items across drives -> switch to target directory -> execute Rust-driven chunked streaming copy (stream download -> memory ring buffer -> stream upload) -> verify size/hash -> delete source on Move. Include pause/resume, concurrency cap (default 2), and conflict handling.
-- **One-Scan Sync**: Export encrypted OpenList storage credentials on Windows via local LAN QR code / encrypted file so the Android app imports all 3 drives in one scan.
-
-## 6. Auto-Build & Release Archiving Policy (CRITICAL — MANDATORY AFTER EVERY CODE CHANGE)
-- **Auto-Build Both Platforms Without Asking**: After EVERY code or feature modification to PureCloud, ALWAYS automatically build BOTH the Windows portable `.exe` (`pnpm tauri build --no-bundle`) AND the Android arm64 `.apk` (`pnpm tauri android build --apk --target aarch64`, or Gradle `assembleArm64Release` / `assembleUniversalRelease` after `pnpm build` + Rust arm64 build) and run `scripts/archive-release.ps1` without waiting for the user to ask.
-- **No Version Bumping Required**: Do NOT increment or stamp version numbers into installer filenames. Always output clean fixed filenames:
-  - Windows: `PureCloud-win64.exe`
-  - Android: `PureCloud-android-arm64.apk`
-- **Publish & Archive Old Builds (`F:\Pure series\Release\cloud` + `旧版`)**:
-  - Publish the latest `PureCloud-win64.exe` and `PureCloud-android-arm64.apk` directly into `F:\Pure series\Release\cloud`, replacing the previous version.
-  - Before replacing, ALWAYS move any existing older PureCloud/CloudGlass `.exe` and `.apk` installers in `F:\Pure series\Release\cloud` into the sibling folder `F:\Pure series\Release\cloud\旧版` (creating `旧版` if missing, and appending a modification timestamp suffix if a file with the same name already exists in `旧版` so no historical installer is ever overwritten or lost).
-  - Verify exact byte-size match (and embedded `assets/index-` production bundle check for Windows `.exe`) before finalizing the swap.
-  - Also update the local convenience copies in `F:\Pure series\PureCloud\Release\PureCloud.exe` and `F:\Pure series\PureCloud\Release\PureCloud-android-arm64.apk`, and best-effort sync `PureCloud-android-arm64.apk` via `scripts/sync-apk-to-cloud.ps1` without failing the local release if offline.
+## 4. 正式发布门禁与归档命令（交付外环）
+- 仅在阶段开发收口准备交付安装包时执行统一发布门禁脚本（内嵌全量静态检查、单测、递增 `versionCode`、`release_identity_guard.py` 验签校验、旧版归档至 `F:\Pure series\Release\cloud\旧版`）：
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File "scripts\build-release.ps1" -SkipCloudSync
+  ```
+- 正式交付目录：`F:\Pure series\Release\cloud\`（含 `PureCloud-win64.exe`、`PureCloud-android-arm64.apk`）；校验失败时脚本物理中止，严禁覆盖既有正式包。
