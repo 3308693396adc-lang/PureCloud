@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "app": "PureCloud",
+  "last_allocated": 1000001,
+  "last_windows_build": 2,
+  "builds": [
+    {
+      "version": "1.0.0",
+      "code": 1000000,
+      "windows_build": 1,
+      "status": "baseline_live",
+      "note": "Phase 4 initial baseline synced from Release/cloud/PureCloud-android-arm64.apk"
+    },
+    {
+      "version": "1.0.0",
+      "code": 1000001,
+      "windows_build": 2,
+      "status": "reserved_candidate",
+      "note": "purecloud_release",
+      "utc": "2026-12-02T14:12:08.877646+00:00"
+    }
+  ]
+}

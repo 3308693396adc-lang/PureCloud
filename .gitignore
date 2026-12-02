@@ -27,6 +27,8 @@ src-tauri/gen/android/app/src/main/jniLibs/
 /data/
 /Release/*
 !/Release/*.md
+!/Release/build_history.json
+!/release/build_history.json
 
 # --- 私钥、签名证书、加密凭据、Cookie/Token 与运行态数据库（全局红线） ---
 **/*.cgvault
