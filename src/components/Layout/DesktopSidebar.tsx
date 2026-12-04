@@ -12,7 +12,11 @@ import {
   Wifi,
   WifiOff,
 } from "lucide-react";
-import type { DriveTabFilter, MountedDriveSummary } from "../../types/cloud";
+import {
+  isCoreDriveBrand,
+  type DriveTabFilter,
+  type MountedDriveSummary,
+} from "../../types/cloud";
 import type { EngineStatusSnapshot } from "../../types/engine";
 import { GdriveAuthLoader } from "../Loaders/LdrsIndicators";
 import { DriveBrandIcon } from "../ui/FileTypeIcon";
@@ -60,7 +64,7 @@ interface DesktopSidebarProps {
 
 function resolveTabDriveKind(tab: DriveNavTabItem, drives: MountedDriveSummary[]) {
   if (tab.key === "all") return "all" as const;
-  if (tab.key === "aliyun" || tab.key === "quark" || tab.key === "gdrive") {
+  if (isCoreDriveBrand(tab.key)) {
     return tab.key;
   }
   const matched = drives.find((d) => d.mount_path === tab.rootPath);

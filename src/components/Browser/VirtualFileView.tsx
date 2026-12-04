@@ -60,6 +60,8 @@ function buildMobileSubtitle(entry: FsEntry, isMountRoot: boolean): string {
     if (entry.full_path === "/aliyun") return "阿里云盘 · 点击进入";
     if (entry.full_path === "/quark") return "夸克网盘 · 点击进入";
     if (entry.full_path === "/gdrive") return "Google Drive · 点击进入";
+    if (entry.drive_kind === "baidu") return "百度网盘 · 点击进入";
+    if (entry.drive_kind === "pan123") return "123云盘 · 点击进入";
     return "已挂载云盘 · 点击进入";
   }
   const dateShort = entry.modified ? formatDateTime(entry.modified).slice(0, 10) : "";

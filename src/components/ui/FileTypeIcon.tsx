@@ -1,9 +1,11 @@
 import { memo } from "react";
 import appIconUrl from "../../assets/cloudglass-app-icon.png";
 import aliyunIconUrl from "../../assets/icons/aliyun.png";
+import baiduIconUrl from "../../assets/icons/baidu.png";
 import gdriveIconUrl from "../../assets/icons/gdrive.png";
+import pan123IconUrl from "../../assets/icons/pan123.png";
 import quarkIconUrl from "../../assets/icons/quark.png";
-import type { CloudDriveKind, FsEntry } from "../../types/cloud";
+import { isCoreDriveBrand, type CloudDriveKind, type CoreDriveBrand, type FsEntry } from "../../types/cloud";
 
 /**
  * CloudGlass 软件实体图标（直接复用应用图标，圆润微晶边框衬托）
@@ -35,17 +37,19 @@ export function CloudGlassLogo({ size = 32 }: { size?: number }) {
 }
 
 const BRAND_IMAGE_MAP: Record<
-  "aliyun" | "quark" | "gdrive",
+  CoreDriveBrand,
   { src: string; alt: string }
 > = {
   aliyun: { src: aliyunIconUrl, alt: "阿里云盘" },
   quark: { src: quarkIconUrl, alt: "夸克网盘" },
   gdrive: { src: gdriveIconUrl, alt: "Google Drive" },
+  baidu: { src: baiduIconUrl, alt: "百度网盘" },
+  pan123: { src: pan123IconUrl, alt: "123云盘" },
 };
 
 /**
  * 云盘品牌官方高清图标（256×256 LANCZOS 无损重采样 PNG + 矢量回退图标）：
- * - `aliyun` / `quark` / `gdrive` 使用 256×256 RGBA PNG，严格 `object-contain` 严禁拉伸变形；
+ * - `aliyun` / `quark` / `gdrive` / `baidu` / `pan123` 使用 256×256 RGBA PNG，严格 `object-contain` 严禁拉伸变形；
  * - `all`：极简线性首页屋宇图标。
  */
 export const DriveBrandIcon = memo(function DriveBrandIcon({
@@ -57,7 +61,7 @@ export const DriveBrandIcon = memo(function DriveBrandIcon({
   size?: number;
   className?: string;
 }) {
-  if (kind === "aliyun" || kind === "quark" || kind === "gdrive") {
+  if (isCoreDriveBrand(kind)) {
     const brandImg = BRAND_IMAGE_MAP[kind];
     return (
       <img
@@ -70,39 +74,6 @@ export const DriveBrandIcon = memo(function DriveBrandIcon({
         decoding="async"
         className={`shrink-0 object-contain select-none ${className}`}
       />
-    );
-  }
-
-  if (kind === "baidu") {
-    return (
-      <svg
-        width={size}
-        height={size}
-        viewBox="0 0 24 24"
-        fill="none"
-        className={className}
-        aria-hidden="true"
-      >
-        <rect
-          x="2"
-          y="3.5"
-          width="20"
-          height="17"
-          rx="5.5"
-          fill="#F0F9FF"
-          stroke="#38BDF8"
-          strokeOpacity="0.55"
-          strokeWidth="1.3"
-        />
-        <circle cx="9.1" cy="9.9" r="1.5" fill="#0284C7" />
-        <circle cx="14.9" cy="9.9" r="1.5" fill="#0284C7" />
-        <path
-          d="M8.4 14.9C9.2 13.3 10.5 12.5 12 12.5C13.5 12.5 14.8 13.3 15.6 14.9"
-          stroke="#0284C7"
-          strokeWidth="2.05"
-          strokeLinecap="round"
-        />
-      </svg>
     );
   }
 
@@ -260,6 +231,8 @@ export function getFileTypeLabel(entry: FsEntry, isMountRoot = false): string {
     if (entry.full_path === "/aliyun") return "阿里云盘";
     if (entry.full_path === "/quark") return "夸克网盘";
     if (entry.full_path === "/gdrive") return "Google Drive";
+    if (entry.drive_kind === "baidu") return "百度网盘";
+    if (entry.drive_kind === "pan123") return "123云盘";
     return "云端存储";
   }
   if (entry.is_dir) return "文件夹";

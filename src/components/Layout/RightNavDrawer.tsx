@@ -14,6 +14,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  isCoreDriveBrand,
   SPRING_DRAWER,
   type DriveTabFilter,
   type MountedDriveSummary,
@@ -56,7 +57,7 @@ function resolveTabDriveKind(
   drives: MountedDriveSummary[]
 ) {
   if (tab.key === "all") return "all" as const;
-  if (tab.key === "aliyun" || tab.key === "quark" || tab.key === "gdrive") {
+  if (isCoreDriveBrand(tab.key)) {
     return tab.key;
   }
   const matched = drives.find((d) => d.mount_path === tab.rootPath);

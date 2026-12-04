@@ -41,6 +41,7 @@ import {
   DRIVE_META,
   formatBytes,
   formatSpeed,
+  isCoreDriveBrand,
   isSameDrive,
   normalizeCloudPath,
   SPRING_POPOVER,
@@ -222,7 +223,7 @@ function upsertCloudJob(
 }
 
 function driveBadgeLabel(kind: CloudDriveKind): string {
-  if (kind === "aliyun" || kind === "quark" || kind === "gdrive") {
+  if (isCoreDriveBrand(kind)) {
     return DRIVE_META[kind].shortLabel;
   }
   if (kind === "local") return "Local 本机";
@@ -283,6 +284,22 @@ function DrivePillBadge({
       <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-black/10 bg-white px-2 py-0.5 text-[10px] font-semibold text-[#111827]">
         <DriveBrandIcon kind="gdrive" size={13} />
         Google
+      </span>
+    );
+  }
+  if (kind === "baidu") {
+    return (
+      <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 text-[10px] font-semibold text-sky-700">
+        <DriveBrandIcon kind="baidu" size={13} />
+        百度网盘
+      </span>
+    );
+  }
+  if (kind === "pan123") {
+    return (
+      <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-blue-200 bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-blue-700">
+        <DriveBrandIcon kind="pan123" size={13} />
+        123云盘
       </span>
     );
   }
@@ -971,7 +988,7 @@ export const TransferBasket = memo(function TransferBasket({
       const dstDir = normalizeDirKey(currentPath);
       if (dstDir === "/") {
         onToast(
-          "请先进入具体的目标目录（如阿里云盘 / 夸克网盘 / Google Drive / Local / Computer）"
+          "请先进入具体的目标目录（如阿里云盘 / 夸克网盘 / Google Drive / 百度网盘 / 123云盘 / Local / Computer）"
         );
         return;
       }

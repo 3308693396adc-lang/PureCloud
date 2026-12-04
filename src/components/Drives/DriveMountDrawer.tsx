@@ -27,6 +27,9 @@ import {
   X,
 } from "lucide-react";
 import {
+  DRIVE_META,
+  findPrimaryCoreDrive,
+  isCoreDriveBrand,
   SPRING_DRAWER,
   SPRING_LIQUID,
   type BaiduAuthStatus,
@@ -66,12 +69,49 @@ interface DrawerFeedback {
   text: string;
 }
 
-const BRAND_KEYS: DrawerBrandTab[] = ["aliyun", "quark", "gdrive", "more"];
+const BRAND_KEYS: DrawerBrandTab[] = [
+  "aliyun",
+  "quark",
+  "gdrive",
+  "baidu",
+  "pan123",
+  "more",
+];
 const BRAND_SHORT_LABELS: Record<DrawerBrandTab, string> = {
   aliyun: "阿里云盘",
   quark: "夸克网盘",
   gdrive: "Google",
-  more: "百度/更多",
+  baidu: "百度网盘",
+  pan123: "123云盘",
+  more: "更多",
+};
+/** 品牌分段切换每行列数（3 列 × 2 行） */
+const BRAND_GRID_COLS = 3;
+const BRAND_GRID_ROWS = Math.ceil(BRAND_KEYS.length / BRAND_GRID_COLS);
+
+/** OpenList 驱动模板加载失败时的安全兜底默认参数（与 OpenList v4 驱动 meta.go 默认值一致） */
+const BAIDU_FALLBACK_ADDITION: Record<string, unknown> = {
+  root_folder_path: "/",
+  order_by: "name",
+  order_direction: "asc",
+  download_api: "official",
+  use_online_api: true,
+  api_url_address: "https://api.oplist.org/baiduyun/renewapi",
+  client_id: "",
+  client_secret: "",
+  custom_crack_ua: "netdisk",
+  upload_thread: "3",
+  upload_timeout: 60,
+  upload_api: "https://d.pcs.baidu.com",
+  use_dynamic_upload_api: true,
+  custom_upload_part_size: 0,
+  low_bandwith_upload_mode: false,
+  only_list_video_file: false,
+};
+const PAN123_FALLBACK_ADDITION: Record<string, unknown> = {
+  root_folder_id: "0",
+  UploadThread: 3,
+  platform: "web",
 };
 
 export const DriveMountDrawer = memo(function DriveMountDrawer({
@@ -126,6 +166,20 @@ export const DriveMountDrawer = memo(function DriveMountDrawer({
     useState<GoogleLoopbackStartResult | null>(null);
   const [gdLoopbackMsg, setGdLoopbackMsg] = useState("");
   const gdHandlingCompleteRef = useRef(false);
+
+  // 百度网盘挂载表单态（OpenList BaiduNetdisk 驱动 · 刷新令牌）
+  const [bdRefreshToken, setBdRefreshToken] = useState("");
+  const [bdRootPath, setBdRootPath] = useState("/");
+  const [bdShowAdv, setBdShowAdv] = useState(false);
+  const [bdClientId, setBdClientId] = useState("");
+  const [bdClientSecret, setBdClientSecret] = useState("");
+
+  // 123云盘挂载表单态（OpenList 123Pan 驱动 · 账号密码）
+  const [p123Username, setP123Username] = useState("");
+  const [p123Password, setP123Password] = useState("");
+  const [p123ShowPwd, setP123ShowPwd] = useState(false);
+  const [p123RootFolder, setP123RootFolder] = useState("0");
+  const [p123ShowAdv, setP123ShowAdv] = useState(false);
 
   const notify = useCallback(
     (kind: DrawerFeedback["kind"], text: string) => {
@@ -182,7 +236,7 @@ export const DriveMountDrawer = memo(function DriveMountDrawer({
       setBaiduAuth(ev.payload);
       if (ev.payload.configured) {
         onToast(
-          `百度网盘授权已同步${ev.payload.nickname ? ` (${ev.payload.nickname})` : ""} · 默认仅后台保活不占主页`
+          `百度网盘授权已同步${ev.payload.nickname ? ` (${ev.payload.nickname})` : ""} · 可直接解析转存百度分享链接`
         );
       }
     })
@@ -206,8 +260,7 @@ export const DriveMountDrawer = memo(function DriveMountDrawer({
     if (!tpl) return;
     setGenericMountPath(tpl.default_mount_path);
     setGenericRemark(tpl.label);
-    // 百度网盘默认不在主页显示（仅后台保活），其他网盘默认显示，用户可随时手动切换
-    setGenericShowOnHome(driverName !== "BaiduNetdisk");
+    setGenericShowOnHome(true);
     const initMap: Record<string, string | boolean> = {};
     for (const f of tpl.fields) {
       initMap[f.name] =
@@ -703,14 +756,151 @@ export const DriveMountDrawer = memo(function DriveMountDrawer({
     }
   };
 
+  // ==================== 百度网盘 / 123云盘专属挂载（复用 OpenList 通用驱动安全通道） ====================
+  /**
+   * 以 OpenList 驱动模板默认值为基础，叠加专属表单参数后走 `mount_generic_drive` 幂等挂载：
+   * - 已有同驱动主挂载时原地更新（保留用户既有挂载路径与主页显示偏好）；
+   * - 预设路径已被其他驱动占用时拒绝覆盖，绝不静默破坏既有存储。
+   */
+  const mountCoreViaGeneric = async (
+    brandKey: "baidu" | "pan123",
+    driverName: string,
+    fallbackAddition: Record<string, unknown>,
+    overrides: Record<string, unknown>
+  ): Promise<MountedDriveSummary> => {
+    const wanted = driverName.toLowerCase();
+    const tpl = driverTemplates.find((t) => t.driver_name.toLowerCase() === wanted);
+    const realDriver = tpl?.driver_name ?? driverName;
+    const tplDefaults: Record<string, unknown> = {};
+    if (tpl) {
+      for (const f of tpl.fields) {
+        if (f.field_type === "bool") {
+          tplDefaults[f.name] = f.default_value === "true";
+        } else if (f.field_type === "number") {
+          const n = Number(f.default_value);
+          tplDefaults[f.name] = Number.isFinite(n) ? n : 0;
+        } else {
+          tplDefaults[f.name] = f.default_value || "";
+        }
+      }
+    }
+
+    const presetPath = DRIVE_META[brandKey].mountPath;
+    const primary = findPrimaryCoreDrive(brandKey, drives);
+    const sameDriver = (d?: MountedDriveSummary) =>
+      Boolean(d && d.driver.toLowerCase() === realDriver.toLowerCase());
+    const targetPath = sameDriver(primary) && primary ? primary.mount_path : presetPath;
+    const occupant = drives.find(
+      (d) => d.mount_path.toLowerCase() === targetPath.toLowerCase()
+    );
+    if (occupant && !sameDriver(occupant)) {
+      throw new Error(
+        `挂载路径 ${targetPath} 已被「${occupant.remark || occupant.driver}」占用，请先在「更多」中卸载后再试`
+      );
+    }
+    const keepVisible = occupant ? occupant.show_on_home !== false : true;
+
+    return invoke<MountedDriveSummary>("mount_generic_drive", {
+      input: {
+        mount_path: targetPath,
+        driver: realDriver,
+        remark: occupant?.remark?.trim() || DRIVE_META[brandKey].label,
+        // 百度 / 123 下载直链均强制校验 UA / Referer，走本机 OpenList 代理确保预览、播放与中转稳定
+        web_proxy: true,
+        addition: { ...fallbackAddition, ...tplDefaults, ...overrides },
+        show_on_home: keepVisible,
+      },
+    });
+  };
+
+  const handleMountBaidu = async () => {
+    const rt = bdRefreshToken.trim();
+    if (!rt) {
+      notify("error", "请先获取并粘贴百度网盘 Refresh Token");
+      return;
+    }
+    const cid = bdClientId.trim();
+    const csec = bdClientSecret.trim();
+    if (Boolean(cid) !== Boolean(csec)) {
+      notify("error", "自定义 Client ID 与 Client Secret 需同时填写，或同时留空");
+      return;
+    }
+    const useOwnClient = Boolean(cid && csec);
+    setSubmitting(true);
+    setFeedback({ kind: "info", text: "正在验证令牌并挂载百度网盘..." });
+    try {
+      const mounted = await mountCoreViaGeneric(
+        "baidu",
+        "BaiduNetdisk",
+        BAIDU_FALLBACK_ADDITION,
+        {
+          refresh_token: rt,
+          root_folder_path: bdRootPath.trim() || "/",
+          download_api: "official",
+          use_online_api: !useOwnClient,
+          ...(useOwnClient ? { client_id: cid, client_secret: csec } : {}),
+        }
+      );
+      setBdRefreshToken("");
+      setFeedback({ kind: "success", text: "百度网盘挂载成功！" });
+      onToast("百度网盘已成功接入！");
+      onMounted(mounted);
+    } catch (err) {
+      notify("error", `百度网盘挂载失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleMountPan123 = async () => {
+    const user = p123Username.trim();
+    const pwd = p123Password;
+    if (!user || !pwd) {
+      notify("error", "请填写 123云盘登录账号（手机号 / 邮箱）与密码");
+      return;
+    }
+    setSubmitting(true);
+    setFeedback({ kind: "info", text: "正在登录并挂载 123云盘..." });
+    try {
+      const mounted = await mountCoreViaGeneric(
+        "pan123",
+        "123Pan",
+        PAN123_FALLBACK_ADDITION,
+        {
+          username: user,
+          password: pwd,
+          root_folder_id: p123RootFolder.trim() || "0",
+        }
+      );
+      setP123Password("");
+      setP123ShowPwd(false);
+      setFeedback({ kind: "success", text: "123云盘挂载成功！" });
+      onToast("123云盘已成功接入！");
+      onMounted(mounted);
+    } catch (err) {
+      notify("error", `123云盘挂载失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const activeMounted =
-    brand !== "more" ? drives.find((d) => d.kind === brand) : undefined;
+    brand !== "more" ? findPrimaryCoreDrive(brand, drives) : undefined;
   const currentGenericTpl = driverTemplates.find(
     (t) => t.driver_name === selectedDriverName
   );
   const gdriveReachable = engineStatus?.google_drive.reachable ?? false;
   const isWaitingLoopback = Boolean(gdLoopbackSession);
   const brandIdx = Math.max(0, BRAND_KEYS.indexOf(brand));
+  const brandCol = brandIdx % BRAND_GRID_COLS;
+  const brandRow = Math.floor(brandIdx / BRAND_GRID_COLS);
+  const primaryCoreDriveIds = new Set<number>();
+  for (const key of BRAND_KEYS) {
+    if (isCoreDriveBrand(key)) {
+      const p = findPrimaryCoreDrive(key, drives);
+      if (p) primaryCoreDriveIds.add(p.id);
+    }
+  }
 
   return (
     <AnimatePresence>
@@ -766,23 +956,25 @@ export const DriveMountDrawer = memo(function DriveMountDrawer({
                 </button>
               </div>
 
-              {/* 四格网盘品牌 CNC 分段切换 */}
-              <div className="liquid-pill-track relative mt-3.5 grid grid-cols-4 rounded-xl p-0.5">
+              {/* 六格网盘品牌 CNC 分段切换（3 列 × 2 行） */}
+              <div className="liquid-pill-track relative mt-3.5 grid grid-cols-3 rounded-xl p-0.5">
                 <div
                   style={{
-                    width: "calc((100% - 4px) / 4)",
-                    transform: `translate3d(${brandIdx * 100}%, 0, 0)`,
+                    width: `calc((100% - 4px) / ${BRAND_GRID_COLS})`,
+                    height: `calc((100% - 4px) / ${BRAND_GRID_ROWS})`,
+                    transform: `translate3d(${brandCol * 100}%, ${brandRow * 100}%, 0)`,
                     transition: "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)",
                   }}
-                  className="pointer-events-none absolute top-0.5 bottom-0.5 left-0.5 rounded-[9px] bg-white shadow-2xs ring-1 ring-slate-900/[0.06]"
+                  className="pointer-events-none absolute top-0.5 left-0.5 rounded-[9px] bg-white shadow-2xs ring-1 ring-slate-900/[0.06]"
                 />
                 {BRAND_KEYS.map((key) => {
                   const isSel = brand === key;
                   const mountedItem =
                     key !== "more"
-                      ? drives.find((d) => d.kind === key)
+                      ? findPrimaryCoreDrive(key, drives)
                       : drives.find(
                           (d) =>
+                            !primaryCoreDriveIds.has(d.id) &&
                             d.kind !== "aliyun" &&
                             d.kind !== "quark" &&
                             d.kind !== "gdrive" &&
@@ -792,7 +984,7 @@ export const DriveMountDrawer = memo(function DriveMountDrawer({
                         );
                   const isWork =
                     key === "more"
-                      ? Boolean(baiduAuth?.configured || mountedItem)
+                      ? Boolean(mountedItem)
                       : Boolean(
                           mountedItem &&
                             mountedItem.status === "work" &&
@@ -803,6 +995,10 @@ export const DriveMountDrawer = memo(function DriveMountDrawer({
                       !mountedItem.disabled &&
                       mountedItem.status !== "work"
                   );
+                  // 百度仅授权分享转存、尚未挂载时以空心圆点提示
+                  const showDot = Boolean(
+                    mountedItem || (key === "baidu" && baiduAuth?.configured)
+                  );
                   return (
                     <button
                       key={key}
@@ -812,9 +1008,13 @@ export const DriveMountDrawer = memo(function DriveMountDrawer({
                         isSel ? "cg-text font-semibold" : "cg-text-muted"
                       }`}
                     >
-                      {key !== "more" && <DriveBrandIcon kind={key} size={14} />}
+                      {key !== "more" ? (
+                        <DriveBrandIcon kind={key} size={14} />
+                      ) : (
+                        <Layers className="h-3.5 w-3.5 shrink-0" />
+                      )}
                       <span>{BRAND_SHORT_LABELS[key]}</span>
-                      {(mountedItem || (key === "more" && baiduAuth?.configured)) && (
+                      {showDot && (
                         <span
                           className={`h-1.5 w-1.5 shrink-0 rounded-full ${
                             isWork
@@ -1480,7 +1680,321 @@ export const DriveMountDrawer = memo(function DriveMountDrawer({
                 </div>
               )}
 
-              {/* ==================== 4. 百度网盘后台授权 & 通用多网盘中心 ==================== */}
+              {/* ==================== 4. 百度网盘向导（挂载 + 分享转存授权） ==================== */}
+              {brand === "baidu" && (
+                <div className="space-y-4">
+                  <div className="cg-card rounded-2xl p-3.5 text-xs leading-relaxed">
+                    <div className="cg-text flex items-center gap-2 font-semibold">
+                      <ShieldCheck className="cg-text h-4 w-4 shrink-0" />
+                      <span>百度网盘 · 国内高速直连</span>
+                    </div>
+                    <p className="cg-text-muted mt-1">
+                      挂载后与阿里云盘、夸克网盘一样出现在导航菜单，可直接浏览、预览，并加入中转栏跨盘复制 / 移动。开启 VPN 时也保持国内直连。
+                    </p>
+                  </div>
+
+                  <div>
+                    <label className="cg-text-strong mb-1.5 block text-xs font-medium">
+                      1. 获取授权令牌
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => openExternal("https://api.oplist.org/")}
+                      className="cg-btn-secondary mb-2.5 flex w-full items-center justify-center gap-2 rounded-2xl py-2.5 text-xs font-medium"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      <span>前往获取百度网盘令牌（选择「百度网盘」）</span>
+                    </button>
+                    <label className="cg-text-strong mb-1.5 block text-xs font-medium">
+                      2. 填入 Refresh Token
+                    </label>
+                    <div className="relative">
+                      <textarea
+                        rows={3}
+                        value={bdRefreshToken}
+                        onChange={(e) => setBdRefreshToken(e.target.value)}
+                        placeholder={
+                          activeMounted
+                            ? "已挂载；如令牌失效，粘贴新令牌后重新连接即可原地更新"
+                            : "粘贴获取到的百度网盘 Refresh Token"
+                        }
+                        spellCheck={false}
+                        autoComplete="off"
+                        className="cg-well w-full rounded-2xl p-3 pr-20 font-mono text-xs"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => pasteFromClipboard(setBdRefreshToken)}
+                        className="cg-btn-secondary absolute right-2.5 bottom-2.5 flex items-center gap-1 rounded-xl px-2.5 py-1 text-[11px]"
+                      >
+                        <ClipboardPaste className="h-3 w-3" />
+                        <span>粘贴</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="cg-card rounded-2xl">
+                    <button
+                      type="button"
+                      onClick={() => setBdShowAdv(!bdShowAdv)}
+                      className="cg-tap cg-text-muted flex w-full items-center justify-between px-4 py-2.5 text-xs hover:opacity-100"
+                    >
+                      <span>高级选项</span>
+                      <ChevronDown
+                        className={`h-4 w-4 transition-transform ${
+                          bdShowAdv ? "rotate-180" : ""
+                        }`}
+                      />
+                    </button>
+                    {bdShowAdv && (
+                      <div className="cg-divider space-y-2.5 border-t px-4 py-3 text-xs">
+                        <div>
+                          <label className="cg-text-muted">
+                            根目录路径（默认 / 代表整个百度网盘）
+                          </label>
+                          <input
+                            value={bdRootPath}
+                            onChange={(e) => setBdRootPath(e.target.value)}
+                            className="cg-well mt-1 w-full rounded-xl px-3 py-1.5 font-mono text-xs"
+                          />
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <input
+                            value={bdClientId}
+                            onChange={(e) => setBdClientId(e.target.value)}
+                            placeholder="Client ID (可选)"
+                            autoComplete="off"
+                            className="cg-well rounded-xl px-3 py-1.5 text-xs"
+                          />
+                          <input
+                            type="password"
+                            value={bdClientSecret}
+                            onChange={(e) => setBdClientSecret(e.target.value)}
+                            placeholder="Client Secret"
+                            autoComplete="off"
+                            className="cg-well rounded-xl px-3 py-1.5 text-xs"
+                          />
+                        </div>
+                        <p className="cg-text-muted text-[10.5px] leading-relaxed">
+                          留空则使用在线续期接口；填写自有百度开放平台应用凭证后将直接向百度官方续期令牌。
+                        </p>
+                      </div>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => void handleMountBaidu()}
+                    className="cg-btn-primary flex w-full items-center justify-center gap-2 rounded-2xl py-3 text-sm font-semibold disabled:opacity-55"
+                  >
+                    {submitting ? (
+                      <>
+                        <DirectoryReadLoader variant="ring" size={16} />
+                        <span>连接中...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Cloud className="h-4 w-4" />
+                        <span>{activeMounted ? "更新百度网盘授权" : "连接百度网盘"}</span>
+                      </>
+                    )}
+                  </button>
+
+                  {/* 百度网盘分享链接转存授权（BDUSS，独立于上方挂载，供顶栏「入盘」解析百度分享） */}
+                  <div className="cg-card space-y-3 rounded-2xl p-3.5 text-xs">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="cg-text flex items-center gap-1.5 font-semibold">
+                          <KeyRound className="h-4 w-4 shrink-0" />
+                          <span>分享链接转存权限（可选）</span>
+                        </div>
+                        <p className="cg-text-muted mt-1 text-[11px] leading-relaxed">
+                          登录保存权限后，可在顶栏「入盘」中解析任意百度网盘分享链接并高速转存至已挂载的网盘。
+                        </p>
+                      </div>
+                      {baiduAuth?.configured && (
+                        <span className="cg-ink-badge shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold">
+                          已授权
+                        </span>
+                      )}
+                    </div>
+
+                    {baiduAuth?.configured && (
+                      <div className="cg-well flex items-center justify-between rounded-xl px-3 py-2 text-[11px]">
+                        <span className="cg-text font-medium">
+                          当前账号：{baiduAuth.nickname || "百度网盘用户"}{" "}
+                          {baiduAuth.vip_label ? `· ${baiduAuth.vip_label}` : ""}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              const st = await invoke<BaiduAuthStatus>("baidu_clear_auth");
+                              setBaiduAuth(st);
+                              onToast("已退出百度网盘分享转存授权");
+                            } catch (err) {
+                              notify("error", String(err));
+                            }
+                          }}
+                          className="cg-text-muted underline"
+                        >
+                          退出
+                        </button>
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={baiduBusy}
+                      onClick={() => void handleOpenBaiduAuthLogin()}
+                      className="cg-btn-secondary flex w-full items-center justify-center gap-2 rounded-2xl py-2.5 text-xs font-semibold disabled:opacity-50"
+                    >
+                      {baiduBusy ? (
+                        <DirectoryReadLoader variant="ring" size={15} />
+                      ) : (
+                        <KeyRound className="h-4 w-4" />
+                      )}
+                      <span>
+                        {baiduAuth?.configured
+                          ? "重新登录更新转存权限"
+                          : "一键内嵌登录百度网盘给权限"}
+                      </span>
+                    </button>
+
+                    <div className="flex gap-2">
+                      <input
+                        value={baiduCookieInput}
+                        onChange={(e) => setBaiduCookieInput(e.target.value)}
+                        placeholder="或手动粘贴包含 BDUSS=... 的百度 Cookie"
+                        autoComplete="off"
+                        className="cg-well min-w-0 flex-1 rounded-xl px-3 py-1.5 font-mono text-[11px]"
+                      />
+                      {baiduCookieInput.trim() && (
+                        <button
+                          type="button"
+                          disabled={baiduBusy}
+                          onClick={() => void handleSaveBaiduManualCookie()}
+                          className="cg-btn-secondary shrink-0 rounded-xl px-3 py-1.5 font-semibold"
+                        >
+                          保存
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* ==================== 5. 123云盘向导 ==================== */}
+              {brand === "pan123" && (
+                <div className="space-y-4">
+                  <div className="cg-card rounded-2xl p-3.5 text-xs leading-relaxed">
+                    <div className="cg-text flex items-center gap-2 font-semibold">
+                      <ShieldCheck className="cg-text h-4 w-4 shrink-0" />
+                      <span>123云盘 · 国内高速直连</span>
+                    </div>
+                    <p className="cg-text-muted mt-1">
+                      使用 123云盘账号登录后，与阿里云盘、夸克网盘一样出现在导航菜单，可直接浏览、预览，并加入中转栏跨盘复制 / 移动。密码仅保存在本机 OpenList 引擎中。
+                    </p>
+                  </div>
+
+                  <div className="space-y-2.5">
+                    <div>
+                      <label className="cg-text-strong mb-1.5 block text-xs font-medium">
+                        登录账号（手机号 / 邮箱）
+                      </label>
+                      <input
+                        value={p123Username}
+                        onChange={(e) => setP123Username(e.target.value)}
+                        placeholder={activeMounted ? "已挂载；重新输入账号密码可原地更新登录" : "输入 123云盘账号"}
+                        autoComplete="username"
+                        spellCheck={false}
+                        className="cg-well w-full rounded-xl px-3 py-2 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="cg-text-strong mb-1.5 block text-xs font-medium">
+                        登录密码
+                      </label>
+                      <div className="relative">
+                        <input
+                          type={p123ShowPwd ? "text" : "password"}
+                          value={p123Password}
+                          onChange={(e) => setP123Password(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" && !submitting) void handleMountPan123();
+                          }}
+                          placeholder="输入 123云盘密码"
+                          autoComplete="current-password"
+                          className="cg-well w-full rounded-xl py-2 pr-10 pl-3 text-xs"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setP123ShowPwd((v) => !v)}
+                          aria-label={p123ShowPwd ? "隐藏密码" : "显示密码"}
+                          className="cg-text-muted absolute top-1/2 right-2 -translate-y-1/2 rounded-lg p-1 hover:opacity-100"
+                        >
+                          {p123ShowPwd ? (
+                            <EyeOff className="h-3.5 w-3.5" />
+                          ) : (
+                            <Eye className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="cg-card rounded-2xl">
+                    <button
+                      type="button"
+                      onClick={() => setP123ShowAdv(!p123ShowAdv)}
+                      className="cg-tap cg-text-muted flex w-full items-center justify-between px-4 py-2.5 text-xs hover:opacity-100"
+                    >
+                      <span>高级选项</span>
+                      <ChevronDown
+                        className={`h-4 w-4 transition-transform ${
+                          p123ShowAdv ? "rotate-180" : ""
+                        }`}
+                      />
+                    </button>
+                    {p123ShowAdv && (
+                      <div className="cg-divider space-y-2.5 border-t px-4 py-3 text-xs">
+                        <div>
+                          <label className="cg-text-muted">
+                            根目录 ID（默认 0 代表整个 123云盘）
+                          </label>
+                          <input
+                            value={p123RootFolder}
+                            onChange={(e) => setP123RootFolder(e.target.value)}
+                            className="cg-well mt-1 w-full rounded-xl px-3 py-1.5 font-mono text-xs"
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => void handleMountPan123()}
+                    className="cg-btn-primary flex w-full items-center justify-center gap-2 rounded-2xl py-3 text-sm font-semibold disabled:opacity-55"
+                  >
+                    {submitting ? (
+                      <>
+                        <DirectoryReadLoader variant="ring" size={16} />
+                        <span>登录中...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Cloud className="h-4 w-4" />
+                        <span>{activeMounted ? "更新 123云盘登录" : "连接 123云盘"}</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
+
+              {/* ==================== 6. 通用多网盘中心 ==================== */}
               {brand === "more" && (
                 <div className="space-y-4 text-xs">
                   {/* A. 已挂载全网盘主页显示控制总表 */}
@@ -1553,84 +2067,7 @@ export const DriveMountDrawer = memo(function DriveMountDrawer({
                     </div>
                   )}
 
-                  {/* B. 百度网盘：登录给权限（不在主页占位，直接解析下载转存至阿里/夸克/谷歌） */}
-                  <div className="cg-card space-y-3 rounded-2xl p-3.5">
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <div className="cg-text flex items-center gap-1.5 font-semibold">
-                          <ShieldCheck className="h-4 w-4 shrink-0" />
-                          <span>百度网盘 · 仅登录给权限（支持分享转存）</span>
-                        </div>
-                        <p className="cg-text-muted mt-1 text-[11px] leading-relaxed">
-                          无需把百度网盘放到主页，只需在此登录保存权限，即可在顶栏「入盘」中解析任意百度网盘分享链接并高速转存至阿里、夸克或 Google Drive。
-                        </p>
-                      </div>
-                      {baiduAuth?.configured && (
-                        <span className="cg-ink-badge shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold">
-                          已授权
-                        </span>
-                      )}
-                    </div>
-
-                    {baiduAuth?.configured && (
-                      <div className="cg-well flex items-center justify-between rounded-xl px-3 py-2 text-[11px]">
-                        <span className="cg-text font-medium">
-                          当前账号：{baiduAuth.nickname || "百度网盘用户"}{" "}
-                          {baiduAuth.vip_label ? `· ${baiduAuth.vip_label}` : ""}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            const st = await invoke<BaiduAuthStatus>("baidu_clear_auth");
-                            setBaiduAuth(st);
-                            onToast("已退出百度网盘后台授权");
-                          }}
-                          className="cg-text-muted underline"
-                        >
-                          退出
-                        </button>
-                      </div>
-                    )}
-
-                    <button
-                      type="button"
-                      disabled={baiduBusy}
-                      onClick={() => void handleOpenBaiduAuthLogin()}
-                      className="cg-btn-primary flex w-full items-center justify-center gap-2 rounded-2xl py-2.5 text-xs font-semibold disabled:opacity-50"
-                    >
-                      {baiduBusy ? (
-                        <DirectoryReadLoader variant="ring" size={15} />
-                      ) : (
-                        <KeyRound className="h-4 w-4" />
-                      )}
-                      <span>
-                        {baiduAuth?.configured
-                          ? "重新登录更新百度网盘权限"
-                          : "一键内嵌登录百度网盘给权限"}
-                      </span>
-                    </button>
-
-                    <div className="flex gap-2">
-                      <input
-                        value={baiduCookieInput}
-                        onChange={(e) => setBaiduCookieInput(e.target.value)}
-                        placeholder="或手动粘贴包含 BDUSS=... 的百度 Cookie"
-                        className="cg-well min-w-0 flex-1 rounded-xl px-3 py-1.5 font-mono text-[11px]"
-                      />
-                      {baiduCookieInput.trim() && (
-                        <button
-                          type="button"
-                          disabled={baiduBusy}
-                          onClick={() => void handleSaveBaiduManualCookie()}
-                          className="cg-btn-secondary shrink-0 rounded-xl px-3 py-1.5 font-semibold"
-                        >
-                          保存
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* C. 通用多网盘挂载中心（123云盘 / 115 / OneDrive / 天翼 / PikPak / WebDAV 等） */}
+                  {/* B. 通用多网盘挂载中心（115 / OneDrive / 天翼 / PikPak / WebDAV 等；百度与 123 已有专属标签页） */}
                   <div className="cg-card space-y-3 rounded-2xl p-3.5">
                     <div className="flex items-center gap-2">
                       <Layers className="cg-text h-4 w-4 shrink-0" />
@@ -1639,7 +2076,7 @@ export const DriveMountDrawer = memo(function DriveMountDrawer({
                           添加任意通用网盘驱动
                         </div>
                         <div className="cg-text-muted text-[11px]">
-                          支持 123云盘 / 115 / OneDrive / 天翼 / PikPak / WebDAV / 百度网盘 等全部驱动
+                          支持 115 / OneDrive / 天翼 / PikPak / WebDAV 等全部驱动（百度网盘、123云盘请用上方专属标签页）
                         </div>
                       </div>
                     </div>

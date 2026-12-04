@@ -77,9 +77,16 @@ def main() -> int:
         (("aliyun", "ali"), "aliyun.png", True),
         (("quark",), "quark.png", True),
         (("gdrive", "google", "drive"), "gdrive.png", False),
+        (("baidu",), "baidu.png", True),
+        (("pan123", "123"), "pan123.png", True),
     ]
 
+    # 可选：仅重采样指定输出文件（如 `python resample-icons.py baidu.png pan123.png`），避免无谓重写既有图标
+    only = {arg.strip().lower() for arg in sys.argv[1:] if arg.strip()}
+
     for keywords, out_name, need_round in specs:
+        if only and out_name.lower() not in only:
+            continue
         src = find_raw_icon(raw_dir, keywords)
         dst = out_dir / out_name
         process_icon(src, dst, apply_rounded_mask=need_round)

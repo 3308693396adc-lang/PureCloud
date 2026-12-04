@@ -56,13 +56,18 @@ import { TransferBasket } from "./components/Transfer/TransferBasket";
 import { SyncModal } from "./components/Sync/SyncModal";
 import {
   buildCloudStagingItem,
+  CORE_DRIVE_BRANDS,
   DRIVE_META,
+  findPrimaryCoreDrive,
   formatBytes,
   formatDateTime,
+  isCoreDriveBrand,
+  resolveCoreMountPath,
   SPRING_LIQUID,
   SPRING_PAGE,
   type BaiduAuthStatus,
   type CloudStagingItem,
+  type CoreDriveBrand,
   type DeviceBridgeConfigDto,
   type DriveTabFilter,
   type EnsureComputerMountResultDto,
@@ -205,7 +210,16 @@ function deriveTabFromPath(
       (d) =>
         normalized === d.mount_path || normalized.startsWith(`${d.mount_path}/`)
     );
-    if (matched) return matched.mount_path;
+    if (matched) {
+      // 百度 / 123 等核心网盘的主挂载归入其品牌标签（与阿里 / 夸克 / Google 一致）
+      if (
+        isCoreDriveBrand(matched.kind) &&
+        findPrimaryCoreDrive(matched.kind, drivesList) === matched
+      ) {
+        return matched.kind;
+      }
+      return matched.mount_path;
+    }
   }
   return "all";
 }
@@ -1120,8 +1134,8 @@ export default function App() {
         }
         return;
       }
-      if (tab === "aliyun" || tab === "quark" || tab === "gdrive") {
-        const targetMount = DRIVE_META[tab].mountPath;
+      if (isCoreDriveBrand(tab)) {
+        const targetMount = resolveCoreMountPath(tab, drivesRef.current);
         const isMounted = drivesRef.current.some(
           (d) => d.kind === tab && !d.disabled
         );
@@ -1148,12 +1162,7 @@ export default function App() {
         openSettingsModal("devices");
         return;
       }
-      if (
-        brand === "aliyun" ||
-        brand === "quark" ||
-        brand === "gdrive" ||
-        brand === "more"
-      ) {
+      if (isCoreDriveBrand(brand) || brand === "more") {
         setDrawerBrand(brand);
       } else if (!brand || brand === "all") {
         setDrawerBrand("aliyun");
@@ -1886,26 +1895,24 @@ export default function App() {
     const tabs: DriveNavTabItem[] = [
       { key: "all", label: "首页", mobileLabel: "首页", rootPath: "/" },
     ];
-    const coreSpecs: {
-      key: "aliyun" | "quark" | "gdrive";
-      label: string;
-      mobileLabel: string;
-      rootPath: string;
-    }[] = [
-      { key: "aliyun", label: "阿里云盘", mobileLabel: "阿里云盘", rootPath: "/aliyun" },
-      { key: "quark", label: "夸克网盘", mobileLabel: "夸克网盘", rootPath: "/quark" },
-      { key: "gdrive", label: "Google Drive", mobileLabel: "Google", rootPath: "/gdrive" },
-    ];
+    const coreSpecs: DriveNavTabItem[] = CORE_DRIVE_BRANDS.map((key) => ({
+      key,
+      label: DRIVE_META[key].label,
+      mobileLabel: key === "gdrive" ? "Google" : DRIVE_META[key].shortLabel,
+      rootPath: resolveCoreMountPath(key, drives),
+    }));
+    const primaryCoreDrives = new Set<MountedDriveSummary>();
     for (const c of coreSpecs) {
-      const explicitlyHidden = drives.some(
-        (d) => d.kind === c.key && d.show_on_home === false
-      );
+      const primary = findPrimaryCoreDrive(c.key as CoreDriveBrand, drives);
+      if (primary) primaryCoreDrives.add(primary);
+      const explicitlyHidden = primary?.show_on_home === false;
       if (!explicitlyHidden) {
         tabs.push(c);
       }
     }
     for (const d of drives) {
       if (
+        !primaryCoreDrives.has(d) &&
         d.kind !== "aliyun" &&
         d.kind !== "quark" &&
         d.kind !== "gdrive" &&
@@ -1937,8 +1944,8 @@ export default function App() {
     activeTab === "gdrive" &&
     !drives.some((d) => d.kind === "gdrive" && !d.disabled) &&
     hasConfiguredGdrive;
-  const unmountedBrand: "aliyun" | "quark" | "gdrive" | null =
-    (activeTab === "aliyun" || activeTab === "quark" || activeTab === "gdrive") &&
+  const unmountedBrand: CoreDriveBrand | null =
+    isCoreDriveBrand(activeTab) &&
     !gdriveStandby &&
     !drives.some((d) => d.kind === activeTab && !d.disabled)
       ? activeTab
@@ -2700,7 +2707,7 @@ export default function App() {
                   </div>
 
                   <div className="mt-7 grid grid-cols-1 gap-3.5 sm:grid-cols-3">
-                    {(["aliyun", "quark", "gdrive"] as const).map((key) => {
+                    {CORE_DRIVE_BRANDS.map((key) => {
                       const meta = DRIVE_META[key];
                       return (
                         <button

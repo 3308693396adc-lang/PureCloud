@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import {
   SPRING_POPOVER,
+  type CoreDriveBrand,
   type DriveTabFilter,
   type MountedDriveSummary,
 } from "../../types/cloud";
@@ -60,7 +61,7 @@ interface WorkspaceHeaderProps {
   displayedCount: number;
   selectableCount: number;
   showWelcomeOnboarding: boolean;
-  unmountedBrand: "aliyun" | "quark" | "gdrive" | null;
+  unmountedBrand: CoreDriveBrand | null;
   hasConfiguredGdrive: boolean;
   gdriveOk: boolean;
   probingVpn: boolean;

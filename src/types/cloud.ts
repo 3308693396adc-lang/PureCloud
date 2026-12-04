@@ -13,7 +13,23 @@ export type CloudDriveKind =
   | "webdav"
   | "other";
 
-export type CoreDriveBrand = "aliyun" | "quark" | "gdrive";
+export type CoreDriveBrand = "aliyun" | "quark" | "gdrive" | "baidu" | "pan123";
+
+/** 一等公民核心网盘（导航菜单、网盘管理标签页、中转栏品牌徽章均按此顺序展示） */
+export const CORE_DRIVE_BRANDS: readonly CoreDriveBrand[] = [
+  "aliyun",
+  "quark",
+  "gdrive",
+  "baidu",
+  "pan123",
+];
+
+export function isCoreDriveBrand(value: unknown): value is CoreDriveBrand {
+  return (
+    typeof value === "string" &&
+    (CORE_DRIVE_BRANDS as readonly string[]).includes(value)
+  );
+}
 
 export type DriveTabFilter = "all" | CoreDriveBrand | "local" | "computer" | string;
 
@@ -754,7 +770,50 @@ export const DRIVE_META: Record<
     mountPath: "/gdrive",
     tagline: "需开启 VPN 访问",
   },
+  baidu: {
+    label: "百度网盘",
+    shortLabel: "百度网盘",
+    mountPath: "/baidu",
+    tagline: "国内高速直连 · 支持跨盘中转",
+  },
+  pan123: {
+    label: "123云盘",
+    shortLabel: "123云盘",
+    mountPath: "/123pan",
+    tagline: "国内高速直连 · 支持跨盘中转",
+  },
 };
+
+/**
+ * 解析核心网盘的实际挂载根路径：
+ * - 阿里 / 夸克 / Google 固定为预设路径（与既有行为完全一致）；
+ * - 百度 / 123 兼容用户曾在「通用驱动」里自定义的挂载路径（如 `/123`），优先取已挂载记录。
+ */
+export function resolveCoreMountPath(
+  brand: CoreDriveBrand,
+  drives?: MountedDriveSummary[]
+): string {
+  if (brand === "baidu" || brand === "pan123") {
+    const matched = findPrimaryCoreDrive(brand, drives);
+    const mp = matched?.mount_path?.trim().replace(/\/+$/, "");
+    if (mp && mp !== "/") return mp;
+  }
+  return DRIVE_META[brand].mountPath;
+}
+
+/** 查找某核心网盘的主挂载记录（优先预设路径，其次首个同类型挂载） */
+export function findPrimaryCoreDrive(
+  brand: CoreDriveBrand,
+  drives?: MountedDriveSummary[]
+): MountedDriveSummary | undefined {
+  if (!drives || drives.length === 0) return undefined;
+  const preset = DRIVE_META[brand].mountPath.toLowerCase();
+  return (
+    drives.find(
+      (d) => d.kind === brand && d.mount_path.toLowerCase() === preset
+    ) ?? drives.find((d) => d.kind === brand)
+  );
+}
 
 export function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return "0 B";

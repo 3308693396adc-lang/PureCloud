@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { motion } from "framer-motion";
 import {
   DRIVE_META,
+  isCoreDriveBrand,
   SPRING_SHEET_ELASTIC,
   type CloudDriveKind,
   type MountedDriveSummary,
@@ -131,7 +132,7 @@ export function QuickDriveTargetPills({
             label:
               d.kind === "gdrive"
                 ? "Google"
-                : d.kind === "aliyun" || d.kind === "quark"
+                : isCoreDriveBrand(d.kind)
                   ? DRIVE_META[d.kind].shortLabel
                   : d.remark?.trim() || d.mount_path.replace(/^\//, ""),
             mountPath: d.mount_path,

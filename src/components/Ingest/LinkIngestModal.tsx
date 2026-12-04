@@ -34,6 +34,7 @@ import {
 import {
   DRIVE_META,
   formatBytes,
+  isCoreDriveBrand,
   SPRING_SHEET_ELASTIC,
   type BaiduAuthStatus,
   type CloudDriveKind,
@@ -169,7 +170,7 @@ function extractDriveRootPath(path: string): string {
 }
 
 function resolveDriveDisplayName(drive: MountedDriveSummary): string {
-  if (drive.kind === "quark" || drive.kind === "aliyun" || drive.kind === "gdrive") {
+  if (isCoreDriveBrand(drive.kind)) {
     return DRIVE_META[drive.kind].shortLabel;
   }
   return drive.remark?.trim() || drive.mount_path;
