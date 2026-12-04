@@ -54,17 +54,17 @@ pub struct CompanionBridgeConfig {
     pub allow_lan: bool,
     #[serde(default = "generate_bridge_token")]
     pub bridge_token: String,
-    #[serde(default = "default_sync_root")]
+    #[serde(default)]
     pub sync_root: String,
-    #[serde(default = "default_pureview_root")]
+    #[serde(default)]
     pub pureview_root: String,
-    #[serde(default = "default_pureread_root")]
+    #[serde(default)]
     pub pureread_root: String,
-    #[serde(default = "default_purenote_root")]
+    #[serde(default)]
     pub purenote_root: String,
-    #[serde(default = "default_purenote_root")]
+    #[serde(default)]
     pub notes_root: String,
-    #[serde(default = "default_pureview_root")]
+    #[serde(default)]
     pub media_root: String,
     #[serde(default)]
     pub active_port: Option<u16>,
@@ -84,16 +84,8 @@ fn default_bridge_port() -> u16 {
     5245
 }
 
-fn default_sync_root() -> String {
-    DEFAULT_SYNC_ROOT.to_string()
-}
-
 fn default_pureview_root() -> String {
     DEFAULT_PUREVIEW_ROOT.to_string()
-}
-
-fn default_pureread_root() -> String {
-    DEFAULT_PUREREAD_ROOT.to_string()
 }
 
 fn default_purenote_root() -> String {
@@ -116,12 +108,13 @@ impl Default for CompanionBridgeConfig {
             port: default_bridge_port(),
             allow_lan: true,
             bridge_token: generate_bridge_token(),
-            sync_root: default_sync_root(),
-            pureview_root: default_pureview_root(),
-            pureread_root: default_pureread_root(),
-            purenote_root: default_purenote_root(),
-            notes_root: default_purenote_root(),
-            media_root: default_pureview_root(),
+            // 新安装默认不预设任何具体网盘，等待用户在「设置 → 联动」手动选择同步网盘，绝不自动建目录
+            sync_root: String::new(),
+            pureview_root: String::new(),
+            pureread_root: String::new(),
+            purenote_root: String::new(),
+            notes_root: String::new(),
+            media_root: String::new(),
             active_port: Some(default_bridge_port()),
             lan_ip: None,
             tailscale_ip: None,
@@ -155,6 +148,9 @@ impl CompanionBridgeConfig {
         if self.schema_version < CURRENT_BRIDGE_SCHEMA_VERSION {
             if self.schema_version < 2 {
                 self.allow_lan = true;
+                if self.sync_root.trim().is_empty() {
+                    self.sync_root = DEFAULT_SYNC_ROOT.to_string();
+                }
                 if self.notes_root.trim().is_empty() || self.notes_root == "/quark/RecordingVault" {
                     self.notes_root = default_purenote_root();
                 }
@@ -204,43 +200,60 @@ impl CompanionBridgeConfig {
             changed = true;
         }
 
-        let clean_sync = normalize_bound_root(&self.sync_root, DEFAULT_SYNC_ROOT);
+        let clean_sync = normalize_optional_bound_root(&self.sync_root);
         if clean_sync != self.sync_root {
             self.sync_root = clean_sync;
             changed = true;
         }
 
-        let fallback_pv = format!("{}/PureView", self.sync_root.trim_end_matches('/'));
-        let clean_pv = normalize_bound_root(&self.pureview_root, &fallback_pv);
-        if clean_pv != self.pureview_root {
-            self.pureview_root = clean_pv;
-            changed = true;
-        }
+        if self.sync_root.is_empty() {
+            // 未选择同步网盘时，允许各根保持为空（不强制回退到 Google Drive）
+            for field in [
+                &mut self.pureview_root,
+                &mut self.pureread_root,
+                &mut self.purenote_root,
+                &mut self.notes_root,
+                &mut self.media_root,
+            ] {
+                let norm = normalize_optional_bound_root(field);
+                if norm != *field {
+                    *field = norm;
+                    changed = true;
+                }
+            }
+        } else {
+            let fallback_pv = format!("{}/PureView", self.sync_root.trim_end_matches('/'));
+            let clean_pv = normalize_bound_root(&self.pureview_root, &fallback_pv);
+            if clean_pv != self.pureview_root {
+                self.pureview_root = clean_pv;
+                changed = true;
+            }
 
-        let fallback_pr = format!("{}/PureRead", self.sync_root.trim_end_matches('/'));
-        let clean_pr = normalize_bound_root(&self.pureread_root, &fallback_pr);
-        if clean_pr != self.pureread_root {
-            self.pureread_root = clean_pr;
-            changed = true;
-        }
+            let fallback_pr = format!("{}/PureRead", self.sync_root.trim_end_matches('/'));
+            let clean_pr = normalize_bound_root(&self.pureread_root, &fallback_pr);
+            if clean_pr != self.pureread_root {
+                self.pureread_root = clean_pr;
+                changed = true;
+            }
 
-        let fallback_pn = format!("{}/PureNote", self.sync_root.trim_end_matches('/'));
-        let clean_pn = normalize_bound_root(&self.purenote_root, &fallback_pn);
-        if clean_pn != self.purenote_root {
-            self.purenote_root = clean_pn;
-            changed = true;
-        }
+            let fallback_pn = format!("{}/PureNote", self.sync_root.trim_end_matches('/'));
+            let clean_pn = normalize_bound_root(&self.purenote_root, &fallback_pn);
+            if clean_pn != self.purenote_root {
+                self.purenote_root = clean_pn;
+                changed = true;
+            }
 
-        let clean_notes = normalize_bound_root(&self.notes_root, &self.purenote_root);
-        if clean_notes != self.notes_root {
-            self.notes_root = clean_notes;
-            changed = true;
-        }
+            let clean_notes = normalize_bound_root(&self.notes_root, &self.purenote_root);
+            if clean_notes != self.notes_root {
+                self.notes_root = clean_notes;
+                changed = true;
+            }
 
-        let clean_media = normalize_bound_root(&self.media_root, &self.pureview_root);
-        if clean_media != self.media_root {
-            self.media_root = clean_media;
-            changed = true;
+            let clean_media = normalize_bound_root(&self.media_root, &self.pureview_root);
+            if clean_media != self.media_root {
+                self.media_root = clean_media;
+                changed = true;
+            }
         }
 
         if self.active_port.is_none() {
@@ -282,6 +295,32 @@ fn normalize_bound_root(raw: &str, fallback: &str) -> String {
         fallback.to_string()
     } else {
         norm
+    }
+}
+
+fn normalize_optional_bound_root(raw: &str) -> String {
+    if raw.trim().is_empty() {
+        return String::new();
+    }
+    let norm = normalize_cloud_path(raw);
+    if norm == "/" {
+        String::new()
+    } else {
+        norm
+    }
+}
+
+/// 将用户输入的同步路径规范化为目标网盘根下的 `Pure Series`（例如 `/quark` -> `/quark/Pure Series`；已含 `/Pure Series` 或自定义子路径时原样保留规范路径）
+fn normalize_sync_root_input(raw: &str) -> String {
+    let clean = normalize_optional_bound_root(raw);
+    if clean.is_empty() {
+        return String::new();
+    }
+    let segs: Vec<&str> = clean.split('/').filter(|s| !s.is_empty()).collect();
+    if segs.len() == 1 {
+        format!("/{}/{}", segs[0], PURE_SERIES_DIR_NAME)
+    } else {
+        clean
     }
 }
 
@@ -408,7 +447,7 @@ fn is_protected_bound_root(clean_path: &str, cfg: &CompanionBridgeConfig) -> boo
     ];
     protected
         .iter()
-        .any(|r| normalize_cloud_path(r) == clean_path)
+        .any(|r| !r.trim().is_empty() && normalize_cloud_path(r) == clean_path)
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -845,6 +884,9 @@ pub struct UpdateBridgeConfigInput {
     pub media_root: Option<String>,
     #[serde(default)]
     pub regenerate_token: bool,
+    /// 仅当用户在设置页主动勾选/点击“创建 Pure Series 目录”时为 true，才在选定网盘根下创建目录；默认绝不自动创建
+    #[serde(default)]
+    pub create_sync_dir: bool,
 }
 
 const API_CTX_SHORT_CACHE_MS: u64 = 4_000;
@@ -1107,15 +1149,24 @@ impl CompanionBridgeManager {
         self.config.port = input.port;
         self.config.allow_lan = input.allow_lan;
 
-        if let Some(ref sr) = input.sync_root.filter(|s| !s.trim().is_empty()) {
-            let norm_sr = normalize_bound_root(sr, DEFAULT_SYNC_ROOT);
-            self.config.sync_root = norm_sr.clone();
-            let base = norm_sr.trim_end_matches('/');
-            self.config.pureview_root = format!("{base}/PureView");
-            self.config.pureread_root = format!("{base}/PureRead");
-            self.config.purenote_root = format!("{base}/PureNote");
-            self.config.notes_root = self.config.purenote_root.clone();
-            self.config.media_root = self.config.pureview_root.clone();
+        if let Some(ref sr) = input.sync_root {
+            let norm_sr = normalize_sync_root_input(sr);
+            if norm_sr.is_empty() {
+                self.config.sync_root.clear();
+                self.config.pureview_root.clear();
+                self.config.pureread_root.clear();
+                self.config.purenote_root.clear();
+                self.config.notes_root.clear();
+                self.config.media_root.clear();
+            } else {
+                self.config.sync_root = norm_sr.clone();
+                let base = norm_sr.trim_end_matches('/');
+                self.config.pureview_root = format!("{base}/PureView");
+                self.config.pureread_root = format!("{base}/PureRead");
+                self.config.purenote_root = format!("{base}/PureNote");
+                self.config.notes_root = self.config.purenote_root.clone();
+                self.config.media_root = self.config.pureview_root.clone();
+            }
         }
 
         if let Some(ref pv) = input.pureview_root.filter(|s| !s.trim().is_empty()) {
@@ -1140,7 +1191,42 @@ impl CompanionBridgeManager {
         self.config.schema_version = CURRENT_BRIDGE_SCHEMA_VERSION;
         self.config.sanitize();
         self.config.save(&self.config_path)?;
-        self.start_or_restart().await
+        let snapshot = self.start_or_restart().await?;
+
+        if input.create_sync_dir && !self.config.sync_root.trim().is_empty() {
+            let sync_root = self.config.sync_root.clone();
+            let lower = sync_root.to_ascii_lowercase();
+            let (client, base_url, token, gdrive_ok) = {
+                let mut mgr = self.ol_manager.lock().await;
+                let gdrive_ok = mgr.gdrive_status.reachable;
+                let (c, u, t) = mgr.client_and_credentials().await?;
+                (c, u, t, gdrive_ok)
+            };
+            if (lower == "/gdrive" || lower.starts_with("/gdrive/")) && !gdrive_ok {
+                return Err(
+                    "同步位置已保存，但当前未连通 Google Drive（请开启 VPN 后再次点击创建目录）"
+                        .to_string(),
+                );
+            }
+            let segs: Vec<&str> = sync_root.split('/').filter(|s| !s.is_empty()).collect();
+            if segs.len() == 2 && segs[1].eq_ignore_ascii_case(PURE_SERIES_DIR_NAME) {
+                let mount_root = format!("/{}", segs[0]);
+                ensure_pure_series_tree_on_mount(&client, &base_url, &token, &mount_root).await?;
+            } else {
+                for dir in [
+                    self.config.sync_root.as_str(),
+                    self.config.pureview_root.as_str(),
+                    self.config.pureread_root.as_str(),
+                    self.config.purenote_root.as_str(),
+                ] {
+                    if !dir.trim().is_empty() {
+                        ensure_cloud_dir_recursive(&client, &base_url, &token, dir).await?;
+                    }
+                }
+            }
+        }
+
+        Ok(snapshot)
     }
 
     pub async fn status_snapshot(&self) -> CompanionBridgeStatus {
@@ -1303,44 +1389,22 @@ pub async fn ensure_pure_series_tree_on_mount(
     Ok(series_root)
 }
 
-/// 挂载网盘成功后非阻塞后台创建 `/<mount>/Pure Series/{PureView, PureRead, PureNote}`（含短暂加载退避重试）
-pub fn spawn_ensure_pure_series_tree_on_mount(
-    client: reqwest::Client,
-    base_url: String,
-    token: String,
-    mount_path: String,
-) {
-    tokio::spawn(async move {
-        for delay_ms in [150u64, 1500, 4000] {
-            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-            if ensure_pure_series_tree_on_mount(&client, &base_url, &token, &mount_path)
-                .await
-                .is_ok()
-            {
-                break;
-            }
-        }
-    });
-}
-
-/// 后台巡检任务：
-/// 1) 当挂载盘就绪（如阿里/夸克在线，或 Google Drive 在线）时，自动确保已挂载网盘下的 `Pure Series/{PureView, PureRead, PureNote}` 及当前绑定的同步目录全部创建就绪；
-/// 2) 每 20 秒以 `refresh=true` 增量探测所有在线云盘挂载点的 `Pure Series/{PureView/state, PureRead, PureNote}` 修改指纹；
-///    当手机端等其它设备通过网盘直连改动同步清单时，自动失效 `MediaGateway` 旧缓存并立即递增 `SyncHub` 修订号广播唤醒客户端。
+/// 后台只读巡检任务（绝不自动向任何网盘创建 `Pure Series` 文件夹）：
+/// - 每 20 秒以 `refresh=true` 增量探测：
+///   1) 用户已显式配置的 `sync_root` 下的 `PureView/state`、`PureRead`、`PureNote`；
+///   2) 其它在线云盘中**已经实际存在** `Pure Series` 目录的挂载点（若不存在则直接跳过，零写入污染）。
+/// - 当手机端等其它设备通过网盘直连改动同步清单时，自动失效 `MediaGateway` 旧缓存并立即递增 `SyncHub` 修订号广播唤醒客户端。
 async fn run_periodic_cloud_manifest_poller(
     cfg: Arc<CompanionBridgeConfig>,
     runtime_ctx: Arc<BridgeRuntimeCtx>,
     sync_hub: Arc<SyncHub>,
     stop_rx: &mut watch::Receiver<bool>,
 ) {
-    let mut dirs_ensured = false;
-    let mut ensured_mounts: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut last_fingerprints: HashMap<String, String> = HashMap::new();
 
-    // 首次仅短暂等待 1.5s，以便用户在设置页保存切换网盘后能迅速建好 Pure Series 目录树
     tokio::select! {
         _ = stop_rx.changed() => return,
-        _ = tokio::time::sleep(Duration::from_millis(1500)) => {}
+        _ = tokio::time::sleep(Duration::from_millis(3000)) => {}
     }
 
     loop {
@@ -1387,8 +1451,8 @@ async fn run_periodic_cloud_manifest_poller(
                     || lower.starts_with("/pc_")
             };
 
-            let mut active_cloud_mounts: Vec<String> = Vec::new();
-            // 对当前所有在线且非本地盘的网盘挂载点幂等确保创建 `/<mount>/Pure Series/{PureView, PureRead, PureNote}`
+            // 仅收集已实际存在 `Pure Series` 目录的在线云盘，严禁主动 mkdir 污染用户网盘
+            let mut existing_series_mounts: Vec<String> = Vec::new();
             if let Ok(drives) = list_mounted_drives(&client, &base_url, &token).await {
                 for drv in drives {
                     if drv.disabled || !drv.status.eq_ignore_ascii_case("work") {
@@ -1398,73 +1462,58 @@ async fn run_periodic_cloud_manifest_poller(
                         continue;
                     }
                     let clean_mp = normalize_cloud_path(&drv.mount_path);
-                    if !active_cloud_mounts.contains(&clean_mp) {
-                        active_cloud_mounts.push(clean_mp.clone());
+                    if existing_series_mounts.contains(&clean_mp) {
+                        continue;
                     }
-                    if !ensured_mounts.contains(&clean_mp) {
-                        if ensure_pure_series_tree_on_mount(
-                            &client, &base_url, &token, &clean_mp,
-                        )
-                        .await
-                        .is_ok()
-                        {
-                            ensured_mounts.insert(clean_mp);
+                    if let Ok(root_listing) =
+                        list_directory(&client, &base_url, &token, &clean_mp, false).await
+                    {
+                        let has_series_dir = root_listing.items.iter().any(|it| {
+                            it.is_dir && it.name.eq_ignore_ascii_case(PURE_SERIES_DIR_NAME)
+                        });
+                        if has_series_dir {
+                            existing_series_mounts.push(clean_mp);
                         }
                     }
                 }
             }
 
-            if !dirs_ensured {
-                let mut all_ready = true;
-                for root in [
-                    cfg.pureview_root.as_str(),
-                    cfg.pureread_root.as_str(),
-                    cfg.purenote_root.as_str(),
-                ] {
-                    if can_touch_path(root) {
-                        if ensure_cloud_dir_recursive(&client, &base_url, &token, root)
-                            .await
-                            .is_err()
-                        {
-                            all_ready = false;
-                        }
-                    } else {
-                        all_ready = false;
-                    }
-                }
-                if all_ready {
-                    dirs_ensured = true;
-                }
-            }
-
-            // 汇总待巡检的所有 (app_key, primary_dir, fallback_dir)，同时覆盖配置根与全部在线挂载盘的 Pure Series 目录
+            // 汇总待只读巡检的所有 (app_key, primary_dir, fallback_dir)
             let mut targets: Vec<(&'static str, String, String)> = Vec::new();
             let mut seen_primary: std::collections::HashSet<String> =
                 std::collections::HashSet::new();
 
             let mut push_app_roots = |pv_root: &str, pr_root: &str, pn_root: &str| {
-                let pv_norm = normalize_cloud_path(pv_root);
-                let pv_state = format!("{}/state", pv_norm.trim_end_matches('/'));
-                if seen_primary.insert(pv_state.to_ascii_lowercase()) {
-                    targets.push(("pureview", pv_state, pv_norm));
+                if !pv_root.trim().is_empty() {
+                    let pv_norm = normalize_cloud_path(pv_root);
+                    let pv_state = format!("{}/state", pv_norm.trim_end_matches('/'));
+                    if seen_primary.insert(pv_state.to_ascii_lowercase()) {
+                        targets.push(("pureview", pv_state, pv_norm));
+                    }
                 }
-                let pr_norm = normalize_cloud_path(pr_root);
-                if seen_primary.insert(pr_norm.to_ascii_lowercase()) {
-                    targets.push(("pureread", pr_norm.clone(), pr_norm));
+                if !pr_root.trim().is_empty() {
+                    let pr_norm = normalize_cloud_path(pr_root);
+                    if seen_primary.insert(pr_norm.to_ascii_lowercase()) {
+                        targets.push(("pureread", pr_norm.clone(), pr_norm));
+                    }
                 }
-                let pn_norm = normalize_cloud_path(pn_root);
-                if seen_primary.insert(pn_norm.to_ascii_lowercase()) {
-                    targets.push(("purenote", pn_norm.clone(), pn_norm));
+                if !pn_root.trim().is_empty() {
+                    let pn_norm = normalize_cloud_path(pn_root);
+                    if seen_primary.insert(pn_norm.to_ascii_lowercase()) {
+                        targets.push(("purenote", pn_norm.clone(), pn_norm));
+                    }
                 }
             };
 
-            push_app_roots(
-                cfg.pureview_root.as_str(),
-                cfg.pureread_root.as_str(),
-                cfg.purenote_root.as_str(),
-            );
+            if !cfg.sync_root.trim().is_empty() {
+                push_app_roots(
+                    cfg.pureview_root.as_str(),
+                    cfg.pureread_root.as_str(),
+                    cfg.purenote_root.as_str(),
+                );
+            }
 
-            for mp in &active_cloud_mounts {
+            for mp in &existing_series_mounts {
                 let sr = format!("{}/{PURE_SERIES_DIR_NAME}", mp.trim_end_matches('/'));
                 push_app_roots(
                     &format!("{sr}/PureView"),
@@ -3640,6 +3689,36 @@ mod tests {
         assert!(start.elapsed() < Duration::from_millis(200));
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_default_bridge_config_is_drive_agnostic_and_sync_root_normalization() {
+        let mut fresh = CompanionBridgeConfig::default();
+        assert!(fresh.sync_root.is_empty());
+        assert!(fresh.pureview_root.is_empty());
+        assert!(fresh.pureread_root.is_empty());
+        assert!(fresh.purenote_root.is_empty());
+
+        // sanitize 绝不把未选择的空同步目录强行回填成 Google Drive
+        fresh.sanitize();
+        assert!(fresh.sync_root.is_empty());
+        assert!(fresh.pureview_root.is_empty());
+        assert!(fresh.pureread_root.is_empty());
+        assert!(fresh.purenote_root.is_empty());
+
+        // 选择任意网盘根路径自动规范为 `/<mount>/Pure Series`，置空或 `/` 保持空串
+        assert_eq!(normalize_sync_root_input(""), "");
+        assert_eq!(normalize_sync_root_input("/"), "");
+        assert_eq!(normalize_sync_root_input("/quark"), "/quark/Pure Series");
+        assert_eq!(normalize_sync_root_input("/123/"), "/123/Pure Series");
+        assert_eq!(
+            normalize_sync_root_input("/aliyun/Pure Series"),
+            "/aliyun/Pure Series"
+        );
+        assert_eq!(
+            normalize_sync_root_input("/webdav/Pure Series/"),
+            "/webdav/Pure Series"
+        );
     }
 
     #[test]

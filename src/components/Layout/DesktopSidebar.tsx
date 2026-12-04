@@ -3,12 +3,10 @@ import {
   HardDrive,
   Monitor,
   PanelLeftClose,
-  Plus,
   RefreshCw,
   Settings2,
   ShoppingBasket,
   Smartphone,
-  Sparkles,
   Wifi,
   WifiOff,
 } from "lucide-react";
@@ -56,8 +54,8 @@ interface DesktopSidebarProps {
   onToggleCollapse?: () => void;
   onSelectDriveTab: (tab: DriveTabFilter) => void;
   onPrefetchDir: (path: string) => void;
-  onOpenMountWizard: (brand?: DriveTabFilter) => void;
   onOpenSettings: () => void;
+  onOpenDriveSettings: () => void;
   onToggleBasket: () => void;
   onRefreshProbe: () => void;
 }
@@ -91,8 +89,8 @@ export const DesktopSidebar = memo(function DesktopSidebar({
   onToggleCollapse,
   onSelectDriveTab,
   onPrefetchDir,
-  onOpenMountWizard,
   onOpenSettings,
+  onOpenDriveSettings,
   onToggleBasket,
   onRefreshProbe,
 }: DesktopSidebarProps) {
@@ -104,9 +102,10 @@ export const DesktopSidebar = memo(function DesktopSidebar({
     lastWidth: number;
   } | null>(null);
 
-  const mountedCount = drives.filter(
-    (d) => !d.disabled && d.show_on_home !== false
-  ).length;
+  const mountedCloudTabs = visibleDriveTabs.filter(
+    (tab) => tab.key !== "all" && tab.key !== "local" && tab.key !== "computer"
+  );
+  const mountedCount = mountedCloudTabs.length;
 
   const handleResizePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
@@ -210,18 +209,8 @@ export const DesktopSidebar = memo(function DesktopSidebar({
         <div>
           <div className="mb-2 flex items-center justify-between px-2">
             <span className="cg-text-subtle text-[11px] font-semibold tracking-wider">
-              网盘
+              空间
             </span>
-            <button
-              type="button"
-              onClick={() =>
-                onOpenMountWizard(activeTab === "all" ? "aliyun" : activeTab)
-              }
-              title="添加网盘"
-              className="cg-btn-ghost flex h-6 w-6 items-center justify-center rounded-lg"
-            >
-              <Plus className="h-3.5 w-3.5" />
-            </button>
           </div>
 
           <nav className="space-y-1">
@@ -313,27 +302,24 @@ export const DesktopSidebar = memo(function DesktopSidebar({
                     />
                   ) : (
                     <span
-                      title="点击接入"
-                      className="cg-text-subtle rounded-md bg-slate-900/[0.04] px-1.5 py-0.5 text-[10px] font-medium opacity-0 transition-opacity group-hover:opacity-100"
-                    >
-                      接入
-                    </span>
+                      title={matchedDrive?.status_message || "需检查连接"}
+                      className="h-1.5 w-1.5 shrink-0 rounded-full bg-rose-400"
+                    />
                   )}
                 </button>
               );
             })}
           </nav>
 
-          <button
-            type="button"
-            onClick={() =>
-              onOpenMountWizard(activeTab === "all" ? "aliyun" : activeTab)
-            }
-            className="cg-tap cg-text-muted mt-2 flex w-full items-center justify-center gap-1.5 rounded-2xl border border-dashed border-slate-900/[0.12] bg-white/45 px-3 py-2 text-xs font-medium hover:border-slate-900/[0.22] hover:bg-white hover:text-[var(--cg-ink)]"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>添加网盘</span>
-          </button>
+          {mountedCloudTabs.length === 0 && (
+            <button
+              type="button"
+              onClick={onOpenDriveSettings}
+              className="cg-tap cg-text-muted mt-1.5 w-full rounded-xl px-3 py-2 text-left text-[11.5px] hover:bg-white/60 hover:text-[var(--cg-ink)]"
+            >
+              在设置中挂载网盘后会显示于此
+            </button>
+          )}
         </div>
 
         {/* 3.5 设备 */}
@@ -467,8 +453,8 @@ export const DesktopSidebar = memo(function DesktopSidebar({
               className="cg-tap cg-text-strong flex w-full items-center justify-between gap-2 rounded-2xl px-3 py-2 text-[13px] font-medium hover:bg-white/65"
             >
               <span className="flex min-w-0 items-center gap-2.5">
-                <Sparkles className="cg-text-muted h-4 w-4 shrink-0" />
-                <span className="truncate">外观与设置</span>
+                <Settings2 className="cg-text-muted h-4 w-4 shrink-0" />
+                <span className="truncate">设置</span>
               </span>
             </button>
           </div>

@@ -3,11 +3,11 @@ import { AnimatePresence, motion } from "framer-motion";
 import {
   FolderPlus,
   FolderUp,
-  HardDrive,
   Link2,
   Plus,
   QrCode,
   RefreshCw,
+  Settings2,
   Upload,
 } from "lucide-react";
 import { SPRING_BOUNCY, SPRING_POPOVER } from "../../types/cloud";
@@ -15,7 +15,6 @@ import { triggerHaptic } from "../../utils/haptics";
 
 interface FloatingActionMenuProps {
   visible: boolean;
-  isHome: boolean;
   canMutateHere: boolean;
   isAndroidApp: boolean;
   hasCollapsedBasket: boolean;
@@ -24,7 +23,7 @@ interface FloatingActionMenuProps {
   onOpenMkdir: () => void;
   onOpenIngest: () => void;
   onOpenSync: () => void;
-  onOpenMountWizard: () => void;
+  onOpenSettings: () => void;
   onRefreshDir: () => void;
 }
 
@@ -44,7 +43,6 @@ interface ActionRowItem {
  */
 export const FloatingActionMenu = memo(function FloatingActionMenu({
   visible,
-  isHome,
   canMutateHere,
   isAndroidApp,
   hasCollapsedBasket,
@@ -53,7 +51,7 @@ export const FloatingActionMenu = memo(function FloatingActionMenu({
   onOpenMkdir,
   onOpenIngest,
   onOpenSync,
-  onOpenMountWizard,
+  onOpenSettings,
   onRefreshDir,
 }: FloatingActionMenuProps) {
   const [open, setOpen] = useState(false);
@@ -102,12 +100,6 @@ export const FloatingActionMenu = memo(function FloatingActionMenu({
           icon: RefreshCw,
           onRun: onRefreshDir,
         },
-        {
-          id: "mount",
-          label: "网盘管理",
-          icon: HardDrive,
-          onRun: onOpenMountWizard,
-        },
       ]
     : [
         {
@@ -124,10 +116,10 @@ export const FloatingActionMenu = memo(function FloatingActionMenu({
           onRun: onOpenSync,
         },
         {
-          id: "mount",
-          label: isHome ? "网盘管理" : "添加网盘",
-          icon: HardDrive,
-          onRun: onOpenMountWizard,
+          id: "settings",
+          label: "设置",
+          icon: Settings2,
+          onRun: onOpenSettings,
         },
       ];
 

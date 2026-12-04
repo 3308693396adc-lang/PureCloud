@@ -9,6 +9,7 @@ import {
   Copy,
   Download,
   Globe,
+  HardDrive,
   KeyRound,
   Layers,
   Link2,
@@ -22,6 +23,8 @@ import {
   X,
 } from "lucide-react";
 import {
+  DRIVE_META,
+  isCoreDriveBrand,
   SPRING_SHEET_ELASTIC,
   type ConflictPolicy,
   type MountedDriveSummary,
@@ -32,7 +35,6 @@ import {
   type FileSortBy,
   type FileSortOrder,
   type ProxyMode,
-  type StartupBehavior,
   type UserPreferences,
 } from "../../types/engine";
 import { DirectoryReadLoader } from "../Loaders/LdrsIndicators";
@@ -45,6 +47,7 @@ import {
 } from "../../utils/recentActivity";
 import {
   closeSettingsModal,
+  useSettingsDriveBrand,
   useSettingsInitialSection,
   useSettingsOpen,
   type SettingsSectionKey,
@@ -57,17 +60,22 @@ import {
   INK_PRESETS,
   parseHexStrict,
 } from "../../utils/theme";
-import { CgSwitch } from "../ui/Primitives";
+import { DriveMountDrawer, type DrawerBrandTab } from "../Drives/DriveMountDrawer";
+import { CgSelect, CgSwitch } from "../ui/Primitives";
 import { DevicesSettingsSection } from "./DevicesSettingsSection";
 
 interface SettingsModalProps {
   open?: boolean;
   status: EngineStatusSnapshot | null;
+  drives?: MountedDriveSummary[];
   currentPath?: string;
   inkColor: string;
   onInkColorChange: (hex: string) => void;
   onClose?: () => void;
   onOpenSync?: () => void;
+  onMountedDrive?: (mounted: MountedDriveSummary) => void;
+  onDrivesChanged?: (list: MountedDriveSummary[]) => void;
+  onRefreshProbe?: () => Promise<void>;
   onStatusUpdated: (snap: EngineStatusSnapshot) => void;
   onBridgeUpdated?: (bridge: CompanionBridgeStatus) => void;
   onDevicesChanged?: () => void;
@@ -81,11 +89,12 @@ const SETTINGS_NAV: {
   label: string;
   icon: typeof Palette;
 }[] = [
+  { key: "drives", label: "网盘", icon: HardDrive },
+  { key: "companion", label: "同步", icon: Link2 },
   { key: "appearance", label: "外观", icon: Palette },
   { key: "transfer", label: "传输", icon: SlidersHorizontal },
   { key: "devices", label: "设备", icon: Monitor },
   { key: "network", label: "网络", icon: Globe },
-  { key: "companion", label: "联动", icon: Link2 },
 ];
 
 const PROXY_TABS: readonly [ProxyMode, string][] = [
@@ -94,15 +103,31 @@ const PROXY_TABS: readonly [ProxyMode, string][] = [
   ["direct", "直连"],
 ];
 
-const QUICK_SYNC_ROOTS: readonly { path: string; label: string }[] = [
-  { path: "/gdrive/Pure Series", label: "Google Drive" },
-  { path: "/quark/Pure Series", label: "夸克网盘" },
-  { path: "/aliyun/Pure Series", label: "阿里云盘" },
-];
+function getDriveDisplayLabel(drive: MountedDriveSummary): string {
+  if (drive.remark?.trim()) return drive.remark.trim();
+  if (isCoreDriveBrand(drive.kind)) return DRIVE_META[drive.kind].label;
+  return drive.mount_path.replace(/^\//, "") || drive.driver;
+}
+
+function isSelectableCloudDrive(drive: MountedDriveSummary): boolean {
+  const lower = drive.mount_path.toLowerCase();
+  return (
+    !drive.disabled &&
+    drive.kind !== "local" &&
+    drive.kind !== "computer" &&
+    lower !== "/" &&
+    lower !== "/local" &&
+    !lower.startsWith("/local/") &&
+    lower !== "/computer" &&
+    !lower.startsWith("/computer/") &&
+    !lower.startsWith("/pc_")
+  );
+}
 
 export const SettingsModal = memo(function SettingsModal(props: SettingsModalProps) {
   const storeOpen = useSettingsOpen();
   const initialSection = useSettingsInitialSection();
+  const initialDriveBrand = useSettingsDriveBrand();
   const isOpen = props.open ?? storeOpen;
 
   const handleClose = useCallback(() => {
@@ -154,12 +179,17 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
           >
             <SettingsModalContent
               status={props.status}
+              drives={props.drives}
               currentPath={props.currentPath}
               initialSection={initialSection}
+              initialDriveBrand={initialDriveBrand}
               inkColor={props.inkColor}
               onInkColorChange={props.onInkColorChange}
               onClose={handleClose}
               onOpenSync={props.onOpenSync}
+              onMountedDrive={props.onMountedDrive}
+              onDrivesChanged={props.onDrivesChanged}
+              onRefreshProbe={props.onRefreshProbe}
               onStatusUpdated={props.onStatusUpdated}
               onBridgeUpdated={props.onBridgeUpdated}
               onDevicesChanged={props.onDevicesChanged}
@@ -174,18 +204,24 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 
 const SettingsModalContent = memo(function SettingsModalContent({
   status,
+  drives: externalDrives,
   currentPath = "/",
-  initialSection = "appearance",
+  initialSection = "drives",
+  initialDriveBrand = "aliyun",
   inkColor,
   onInkColorChange,
   onClose,
   onOpenSync,
+  onMountedDrive,
+  onDrivesChanged,
+  onRefreshProbe,
   onStatusUpdated,
   onBridgeUpdated,
   onDevicesChanged,
   onToast,
 }: Omit<SettingsModalProps, "open" | "onClose"> & {
   initialSection?: SettingsSection;
+  initialDriveBrand?: DrawerBrandTab;
   onClose: () => void;
 }) {
   const [section, setSection] = useState<SettingsSection>(initialSection);
@@ -193,6 +229,8 @@ const SettingsModalContent = memo(function SettingsModalContent({
   const [showCustomColor, setShowCustomColor] = useState(false);
   const [showNetworkAdvanced, setShowNetworkAdvanced] = useState(false);
   const [showCompanionAdvanced, setShowCompanionAdvanced] = useState(false);
+  const [customStartupOpen, setCustomStartupOpen] = useState(false);
+  const [customVideoDirOpen, setCustomVideoDirOpen] = useState(false);
 
   useEffect(() => {
     setSection(initialSection);
@@ -211,16 +249,30 @@ const SettingsModalContent = memo(function SettingsModalContent({
   const [prefs, setPrefs] = useState<UserPreferences>(DEFAULT_USER_PREFERENCES);
   const [savingPrefs, setSavingPrefs] = useState(false);
 
-  // Pure 系列实时同步中枢状态与表单
+  // Pure 系列实时同步中枢状态与表单（默认空串：不偏向任何网盘，不自动创建 Pure Series）
   const [bridgeStatus, setBridgeStatus] = useState<CompanionBridgeStatus | null>(null);
   const [bridgeEnabled, setBridgeEnabled] = useState(true);
   const [bridgePort, setBridgePort] = useState("5245");
   const [bridgeAllowLan, setBridgeAllowLan] = useState(true);
-  const [syncRoot, setSyncRoot] = useState("/gdrive/Pure Series");
+  const [syncRoot, setSyncRoot] = useState("");
+  const [createSyncDirOnSave, setCreateSyncDirOnSave] = useState(true);
   const [savingBridge, setSavingBridge] = useState(false);
   const [showBridgeQr, setShowBridgeQr] = useState(false);
-  const [mountedDrives, setMountedDrives] = useState<MountedDriveSummary[]>([]);
+  const [mountedDrives, setMountedDrives] = useState<MountedDriveSummary[]>(
+    () => externalDrives ?? []
+  );
   const recentSyncState = useRecentCloudSyncState();
+
+  useEffect(() => {
+    if (externalDrives) {
+      setMountedDrives(externalDrives);
+    }
+  }, [externalDrives]);
+
+  const selectableCloudDrives = useMemo(
+    () => mountedDrives.filter(isSelectableCloudDrive),
+    [mountedDrives]
+  );
 
   // 桌面便携媒体解析工具链状态
   const [toolchain, setToolchain] = useState<MediaToolchainStatus | null>(null);
@@ -291,7 +343,7 @@ const SettingsModalContent = memo(function SettingsModalContent({
       setBridgeEnabled(br.config.enabled);
       setBridgePort(String(br.config.port));
       setBridgeAllowLan(br.config.allow_lan);
-      setSyncRoot(br.sync_root || br.config.sync_root || "/gdrive/Pure Series");
+      setSyncRoot((br.sync_root || br.config.sync_root || "").trim());
       onBridgeUpdatedRef.current?.(br);
     } catch {
       loadedBridgeRef.current = false;
@@ -309,21 +361,22 @@ const SettingsModalContent = memo(function SettingsModalContent({
     }
   }, []);
 
-  // 逻辑后置：入场动画落地（180ms）后，仅按当前激活分区异步拉取所需状态，默认外观分区零 IPC
+  // 逻辑后置：入场动画落地（180ms）后，按需拉取当前分区状态
   useEffect(() => {
-    if (section !== "network" && section !== "companion") return;
     const timer = window.setTimeout(() => {
-      invoke<MountedDriveSummary[]>("list_drives")
-        .then((list) => setMountedDrives(list))
-        .catch(() => {});
+      if (!externalDrives) {
+        invoke<MountedDriveSummary[]>("list_drives")
+          .then((list) => setMountedDrives(list))
+          .catch(() => {});
+      }
       if (section === "network") {
         void loadToolchainStatus();
       } else if (section === "companion") {
         void loadBridgeStatus();
       }
-    }, 180);
+    }, 140);
     return () => window.clearTimeout(timer);
-  }, [section, loadBridgeStatus, loadToolchainStatus]);
+  }, [section, externalDrives, loadBridgeStatus, loadToolchainStatus]);
 
   useEffect(() => {
     return () => {
@@ -406,16 +459,35 @@ const SettingsModalContent = memo(function SettingsModalContent({
 
   const normalizedSyncRootPreview = useMemo(() => {
     const raw = syncRoot.trim().replace(/\\/g, "/").replace(/\/+$/, "");
-    if (!raw || raw === "/") return "/gdrive/Pure Series";
+    if (!raw || raw === "/") return "";
     return raw.startsWith("/") ? raw : `/${raw}`;
   }, [syncRoot]);
 
+  const syncDriveOptions = useMemo(() => {
+    const list = selectableCloudDrives.map((d) => {
+      const mountClean = d.mount_path.replace(/\/+$/, "");
+      return {
+        value: `${mountClean}/Pure Series`,
+        label: `${getDriveDisplayLabel(d)} (${mountClean})`,
+      };
+    });
+    return list;
+  }, [selectableCloudDrives]);
+
+  const hasCustomExistingSyncRoot = Boolean(
+    normalizedSyncRootPreview &&
+      !syncDriveOptions.some((o) => o.value === normalizedSyncRootPreview)
+  );
+
   const handleSaveBridgeConfig = async (
     regenerateToken = false,
-    overrideSyncRoot?: string
+    options?: { overrideSyncRoot?: string; createDir?: boolean }
   ) => {
     const parsedPort = Number.parseInt(bridgePort, 10) || 5245;
-    const targetRoot = (overrideSyncRoot ?? syncRoot).trim() || "/gdrive/Pure Series";
+    const rawTarget = (options?.overrideSyncRoot ?? syncRoot).trim();
+    const shouldCreateDir = Boolean(
+      options?.createDir && rawTarget && rawTarget !== "/"
+    );
     setSavingBridge(true);
     try {
       const updated = await invoke<CompanionBridgeStatus>("bridge_update_config", {
@@ -423,17 +495,28 @@ const SettingsModalContent = memo(function SettingsModalContent({
           enabled: bridgeEnabled,
           port: parsedPort,
           allow_lan: bridgeAllowLan,
-          sync_root: targetRoot,
+          sync_root: rawTarget,
           regenerate_token: regenerateToken,
+          create_sync_dir: shouldCreateDir,
         },
       });
       setBridgeStatus(updated);
       setBridgePort(String(updated.config.port));
       setBridgeAllowLan(updated.config.allow_lan);
-      setSyncRoot(updated.sync_root || updated.config.sync_root);
+      setSyncRoot((updated.sync_root || updated.config.sync_root || "").trim());
       onBridgeUpdated?.(updated);
-      onToast(regenerateToken ? "已重置配对令牌" : "Pure 系列同步中枢设置已保存");
+      if (regenerateToken) {
+        onToast("已重置配对令牌");
+      } else if (shouldCreateDir) {
+        onToast(`已保存同步位置并创建目录：${updated.sync_root || rawTarget}`);
+      } else if (!rawTarget) {
+        onToast("已设为暂不指定同步网盘（不会自动创建目录）");
+      } else {
+        onToast("同步设置已保存");
+      }
     } catch (err) {
+      loadedBridgeRef.current = false;
+      void loadBridgeStatus();
       onToast(String(err));
     } finally {
       setSavingBridge(false);
@@ -618,6 +701,31 @@ const SettingsModalContent = memo(function SettingsModalContent({
               </div>
             ) : (
               <>
+            {/* ==================== 分区 0：网盘（挂载与管理统一入口） ==================== */}
+            {section === "drives" && (
+              <DriveMountDrawer
+                embedded
+                open
+                initialBrand={initialDriveBrand}
+                drives={mountedDrives}
+                engineStatus={status}
+                onClose={onClose}
+                onMounted={(mounted) => {
+                  onMountedDrive?.(mounted);
+                }}
+                onDrivesChanged={(next) => {
+                  setMountedDrives(next);
+                  onDrivesChanged?.(next);
+                }}
+                onRefreshProbe={async () => {
+                  if (onRefreshProbe) {
+                    await onRefreshProbe();
+                  }
+                }}
+                onToast={onToast}
+              />
+            )}
+
             {/* ==================== 分区 1：外观 ==================== */}
             {section === "appearance" && (
               <>
@@ -752,142 +860,163 @@ const SettingsModalContent = memo(function SettingsModalContent({
 
                 <div className="cg-divider border-t" />
 
-                {/* 启动位置与默认排序 */}
+                {/* 启动位置与默认排序（Pure 下拉框统一收纳） */}
                 <section className="space-y-3">
                   <div className="cg-text text-[13.5px] font-bold">
                     浏览
                   </div>
 
-                  <div className="cg-card space-y-3.5 rounded-2xl p-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="cg-text font-semibold">启动页面</div>
-                      <div className="liquid-pill-track flex items-center gap-0.5 rounded-xl p-0.5">
-                        {(
-                          [
-                            ["last", "记住上次"],
-                            ["home", "首页"],
-                            ["custom", "指定目录"],
-                          ] as [StartupBehavior, string][]
-                        ).map(([mode, label]) => (
-                          <button
-                            key={mode}
-                            type="button"
-                            onClick={() =>
-                              void persistUserPrefs(
-                                { ...prefs, startup_behavior: mode },
-                                `启动页面已设为：${label}`
-                              )
-                            }
-                            className={`cg-tap rounded-[9px] px-2.5 py-1 text-[11px] whitespace-nowrap ${
-                              prefs.startup_behavior === mode
-                                ? "bg-white cg-text font-semibold shadow-2xs"
-                                : "cg-text-muted"
-                            }`}
-                          >
-                            {label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
+                  <div className="cg-card divide-y divide-slate-900/[0.06] rounded-2xl">
+                    {(() => {
+                      const mountedStartupOptions = selectableCloudDrives.map((d) => ({
+                        path: d.mount_path,
+                        label: `${getDriveDisplayLabel(d)} (${d.mount_path})`,
+                      }));
+                      const isMountedPathSelected =
+                        prefs.startup_behavior === "custom" &&
+                        mountedStartupOptions.some(
+                          (o) => o.path === prefs.startup_custom_path
+                        );
+                      const startupSelectValue =
+                        prefs.startup_behavior === "last"
+                          ? "last"
+                          : prefs.startup_behavior === "home"
+                            ? "home"
+                            : isMountedPathSelected && !customStartupOpen
+                              ? `mount:${prefs.startup_custom_path}`
+                              : "custom";
 
-                    {prefs.startup_behavior === "custom" && (
-                      <div className="space-y-2 border-t border-slate-900/[0.06] pt-3">
-                        <div className="flex flex-wrap items-center justify-between gap-1 text-[10.5px]">
-                          <span className="cg-text-muted">快捷选择</span>
-                          <div className="flex flex-wrap gap-1">
-                            {["/quark", "/aliyun", "/gdrive"].map((p) => (
-                              <button
-                                key={p}
-                                type="button"
-                                onClick={() =>
+                      return (
+                        <div className="space-y-2.5 p-4">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="cg-text font-semibold">启动页面</span>
+                            <CgSelect
+                              aria-label="选择启动页面"
+                              value={startupSelectValue}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                if (val === "last") {
+                                  setCustomStartupOpen(false);
                                   void persistUserPrefs(
-                                    { ...prefs, startup_custom_path: p },
-                                    `已设为 ${p}`
-                                  )
-                                }
-                                className="cg-tap cg-ink-tint cg-text rounded-lg px-2 py-0.5 font-mono font-medium"
-                              >
-                                {p}
-                              </button>
-                            ))}
-                            {currentPath !== "/" && (
-                              <button
-                                type="button"
-                                onClick={() =>
+                                    { ...prefs, startup_behavior: "last" },
+                                    "启动页面已设为：记住上次"
+                                  );
+                                } else if (val === "home") {
+                                  setCustomStartupOpen(false);
+                                  void persistUserPrefs(
+                                    { ...prefs, startup_behavior: "home" },
+                                    "启动页面已设为：首页"
+                                  );
+                                } else if (val === "current" && currentPath !== "/") {
+                                  setCustomStartupOpen(false);
                                   void persistUserPrefs(
                                     {
                                       ...prefs,
+                                      startup_behavior: "custom",
                                       startup_custom_path: currentPath,
                                     },
-                                    "已设为当前目录"
+                                    `启动页面已设为：${currentPath}`
+                                  );
+                                } else if (val.startsWith("mount:")) {
+                                  const mp = val.slice("mount:".length);
+                                  setCustomStartupOpen(false);
+                                  void persistUserPrefs(
+                                    {
+                                      ...prefs,
+                                      startup_behavior: "custom",
+                                      startup_custom_path: mp,
+                                    },
+                                    `启动页面已设为：${mp}`
+                                  );
+                                } else if (val === "custom") {
+                                  setCustomStartupOpen(true);
+                                  if (prefs.startup_behavior !== "custom") {
+                                    setPrefs((p) => ({
+                                      ...p,
+                                      startup_behavior: "custom",
+                                    }));
+                                  }
+                                }
+                              }}
+                              wrapperClassName="w-full sm:w-52"
+                            >
+                              <option value="last">记住上次位置</option>
+                              <option value="home">首页</option>
+                              {mountedStartupOptions.length > 0 && (
+                                <optgroup label="已挂载网盘">
+                                  {mountedStartupOptions.map((opt) => (
+                                    <option key={opt.path} value={`mount:${opt.path}`}>
+                                      {opt.label}
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              )}
+                              {currentPath !== "/" && (
+                                <option value="current">
+                                  当前目录 ({currentPath})
+                                </option>
+                              )}
+                              <option value="custom">自定义路径...</option>
+                            </CgSelect>
+                          </div>
+
+                          {startupSelectValue === "custom" && (
+                            <div className="flex gap-2 pt-0.5">
+                              <input
+                                value={prefs.startup_custom_path}
+                                onChange={(e) =>
+                                  setPrefs((p) => ({
+                                    ...p,
+                                    startup_behavior: "custom",
+                                    startup_custom_path: e.target.value,
+                                  }))
+                                }
+                                onKeyDown={(e) =>
+                                  e.key === "Enter" &&
+                                  void persistUserPrefs(
+                                    { ...prefs, startup_behavior: "custom" },
+                                    "已保存启动路径"
                                   )
                                 }
-                                className="cg-tap cg-ink-tint-strong cg-text rounded-lg px-2 py-0.5 font-semibold"
+                                placeholder="输入路径，如 /quark/文档"
+                                className="cg-well min-w-0 flex-1 rounded-xl bg-white px-3 py-1.5 font-mono text-xs"
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void persistUserPrefs(
+                                    { ...prefs, startup_behavior: "custom" },
+                                    "已保存启动路径"
+                                  )
+                                }
+                                className="cg-btn-primary shrink-0 rounded-xl px-4 py-1.5 text-[11px] font-semibold"
                               >
-                                当前目录
+                                保存
                               </button>
-                            )}
-                          </div>
+                            </div>
+                          )}
                         </div>
-                        <div className="flex gap-2">
-                          <input
-                            value={prefs.startup_custom_path}
-                            onChange={(e) =>
-                              setPrefs((p) => ({
-                                ...p,
-                                startup_custom_path: e.target.value,
-                              }))
-                            }
-                            onKeyDown={(e) =>
-                              e.key === "Enter" &&
-                              void persistUserPrefs(prefs, "已保存")
-                            }
-                            placeholder="/quark"
-                            className="cg-well min-w-0 flex-1 rounded-xl bg-white px-3 py-1.5 font-mono text-xs"
-                          />
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void persistUserPrefs(prefs, "已保存")
-                            }
-                            className="cg-btn-primary shrink-0 rounded-xl px-4 py-1.5 text-[11px] font-semibold"
-                          >
-                            保存
-                          </button>
-                        </div>
-                      </div>
-                    )}
+                      );
+                    })()}
 
-                    <div className="cg-divider flex flex-wrap items-center justify-between gap-2 border-t pt-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 p-4">
                       <div className="cg-text font-semibold">默认排序</div>
-                      <div className="flex items-center gap-1.5">
-                        <div className="liquid-pill-track flex items-center gap-0.5 rounded-xl p-0.5">
-                          {(
-                            [
-                              ["name", "名称"],
-                              ["size", "大小"],
-                              ["modified", "时间"],
-                            ] as [FileSortBy, string][]
-                          ).map(([by, label]) => (
-                            <button
-                              key={by}
-                              type="button"
-                              onClick={() =>
-                                void persistUserPrefs({
-                                  ...prefs,
-                                  file_sort_by: by,
-                                })
-                              }
-                              className={`cg-tap rounded-[9px] px-2.5 py-1 text-[11px] ${
-                                prefs.file_sort_by === by
-                                  ? "bg-white cg-text font-semibold shadow-2xs"
-                                  : "cg-text-muted"
-                              }`}
-                            >
-                              {label}
-                            </button>
-                          ))}
-                        </div>
+                      <div className="flex w-full items-center gap-1.5 sm:w-auto">
+                        <CgSelect
+                          aria-label="默认排序方式"
+                          value={prefs.file_sort_by}
+                          onChange={(e) =>
+                            void persistUserPrefs({
+                              ...prefs,
+                              file_sort_by: e.target.value as FileSortBy,
+                            })
+                          }
+                          wrapperClassName="flex-1 sm:w-32 sm:flex-none"
+                        >
+                          <option value="name">按名称</option>
+                          <option value="size">按大小</option>
+                          <option value="modified">按修改时间</option>
+                        </CgSelect>
                         <button
                           type="button"
                           onClick={() => {
@@ -898,7 +1027,7 @@ const SettingsModalContent = memo(function SettingsModalContent({
                               file_sort_order: nextOrd,
                             });
                           }}
-                          className="cg-btn-secondary rounded-xl px-2.5 py-1.5 text-[11px] font-semibold"
+                          className="cg-btn-secondary shrink-0 rounded-xl px-3 py-2 text-[11px] font-semibold"
                         >
                           {prefs.file_sort_order === "asc" ? "升序 ↑" : "降序 ↓"}
                         </button>
@@ -909,88 +1038,90 @@ const SettingsModalContent = memo(function SettingsModalContent({
               </>
             )}
 
-            {/* ==================== 分区 2：传输 ==================== */}
+            {/* ==================== 分区 2：传输（Pure 下拉表单收纳） ==================== */}
             {section === "transfer" && (
               <>
                 <section className="space-y-3">
                   <div className="cg-text text-[13.5px] font-bold">传输</div>
 
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div className="cg-card space-y-2.5 rounded-2xl p-4">
-                      <div className="cg-text font-semibold">同名文件</div>
-                      <div className="liquid-pill-track grid grid-cols-3 gap-0.5 rounded-xl p-0.5">
-                        {(
-                          [
-                            ["rename", "重命名"],
-                            ["skip", "跳过"],
-                            ["overwrite", "覆盖"],
-                          ] as [ConflictPolicy, string][]
-                        ).map(([pol, label]) => (
-                          <button
-                            key={pol}
-                            type="button"
-                            onClick={() =>
-                              void persistUserPrefs(
-                                { ...prefs, default_conflict_policy: pol },
-                                `同名处理已设为：${label}`
-                              )
-                            }
-                            className={`cg-tap rounded-[9px] py-1.5 text-[11px] ${
-                              prefs.default_conflict_policy === pol
-                                ? "bg-white cg-text font-semibold shadow-2xs"
-                                : "cg-text-muted"
-                            }`}
-                          >
-                            {label}
-                          </button>
-                        ))}
+                  <div className="cg-card divide-y divide-slate-900/[0.06] rounded-2xl">
+                    <div className="flex flex-wrap items-center justify-between gap-2 p-4">
+                      <div>
+                        <div className="cg-text font-semibold">同名文件处理</div>
+                        <p className="cg-text-muted mt-0.5 text-[10.5px]">
+                          上传或跨盘传输遇到同名文件时的默认策略
+                        </p>
                       </div>
+                      <CgSelect
+                        aria-label="同名文件处理"
+                        value={prefs.default_conflict_policy}
+                        onChange={(e) => {
+                          const pol = e.target.value as ConflictPolicy;
+                          const label =
+                            pol === "rename"
+                              ? "自动重命名"
+                              : pol === "overwrite"
+                                ? "覆盖原文件"
+                                : "跳过";
+                          void persistUserPrefs(
+                            { ...prefs, default_conflict_policy: pol },
+                            `同名处理已设为：${label}`
+                          );
+                        }}
+                        wrapperClassName="w-full sm:w-40"
+                      >
+                        <option value="rename">自动重命名</option>
+                        <option value="skip">跳过</option>
+                        <option value="overwrite">覆盖原文件</option>
+                      </CgSelect>
                     </div>
 
-                    <div className="cg-card space-y-2.5 rounded-2xl p-4">
-                      <div className="cg-text font-semibold">同时传输数</div>
-                      <div className="liquid-pill-track grid grid-cols-5 gap-0.5 rounded-xl p-0.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 p-4">
+                      <div>
+                        <div className="cg-text font-semibold">同时传输数</div>
+                        <p className="cg-text-muted mt-0.5 text-[10.5px]">
+                          并发队列最大任务数
+                        </p>
+                      </div>
+                      <CgSelect
+                        aria-label="同时传输数"
+                        value={String(prefs.transfer_concurrency)}
+                        onChange={(e) => {
+                          const n = Number(e.target.value) || 3;
+                          void persistUserPrefs(
+                            { ...prefs, transfer_concurrency: n },
+                            `同时传输数已设为 ${n}`
+                          );
+                        }}
+                        wrapperClassName="w-full sm:w-40"
+                      >
                         {[2, 3, 4, 6, 8].map((n) => (
-                          <button
-                            key={n}
-                            type="button"
-                            onClick={() =>
-                              void persistUserPrefs(
-                                { ...prefs, transfer_concurrency: n },
-                                `同时传输数已设为 ${n}`
-                              )
-                            }
-                            className={`cg-tap rounded-[9px] py-1.5 font-mono text-[11px] ${
-                              prefs.transfer_concurrency === n
-                                ? "bg-white cg-text font-semibold shadow-2xs"
-                                : "cg-text-muted"
-                            }`}
-                          >
-                            {n}
-                          </button>
+                          <option key={n} value={String(n)}>
+                            {n} 个并发任务
+                          </option>
                         ))}
-                      </div>
+                      </CgSelect>
                     </div>
-                  </div>
 
-                  <div
-                    onClick={() =>
-                      void persistUserPrefs(
-                        {
-                          ...prefs,
-                          auto_clear_completed: !prefs.auto_clear_completed,
-                        },
-                        !prefs.auto_clear_completed
-                          ? "已开启自动清理"
-                          : "已关闭自动清理"
-                      )
-                    }
-                    className="cg-card-white cg-tap flex cursor-pointer items-center justify-between gap-4 rounded-2xl p-4"
-                  >
-                    <div className="cg-text font-semibold">
-                      完成后自动清理传输记录
+                    <div
+                      onClick={() =>
+                        void persistUserPrefs(
+                          {
+                            ...prefs,
+                            auto_clear_completed: !prefs.auto_clear_completed,
+                          },
+                          !prefs.auto_clear_completed
+                            ? "已开启自动清理"
+                            : "已关闭自动清理"
+                        )
+                      }
+                      className="cg-tap flex cursor-pointer items-center justify-between gap-4 p-4"
+                    >
+                      <div className="cg-text font-semibold">
+                        完成后自动清理传输记录
+                      </div>
+                      <CgSwitch checked={prefs.auto_clear_completed} />
                     </div>
-                    <CgSwitch checked={prefs.auto_clear_completed} />
                   </div>
                 </section>
 
@@ -1001,91 +1132,131 @@ const SettingsModalContent = memo(function SettingsModalContent({
                     视频保存
                   </div>
 
-                  <div className="cg-card space-y-3.5 rounded-2xl p-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="cg-card divide-y divide-slate-900/[0.06] rounded-2xl">
+                    <div className="flex flex-wrap items-center justify-between gap-2 p-4">
                       <span className="cg-text font-semibold">默认画质</span>
-                      <div className="liquid-pill-track flex flex-wrap items-center gap-0.5 rounded-xl p-0.5">
-                        {[
-                          ["best", "最高"],
-                          ["1080", "1080P"],
-                          ["720", "720P"],
-                          ["480", "480P"],
-                        ].map(([qid, label]) => (
-                          <button
-                            key={qid}
-                            type="button"
-                            onClick={() =>
-                              void persistUserPrefs(
-                                { ...prefs, default_video_quality: qid },
-                                `默认画质已设为 ${label}`
-                              )
-                            }
-                            className={`cg-tap rounded-[9px] px-2.5 py-1 text-[11px] ${
-                              prefs.default_video_quality === qid
-                                ? "bg-white cg-text font-semibold shadow-2xs"
-                                : "cg-text-muted"
-                            }`}
-                          >
-                            {label}
-                          </button>
-                        ))}
-                      </div>
+                      <CgSelect
+                        aria-label="默认视频画质"
+                        value={prefs.default_video_quality}
+                        onChange={(e) => {
+                          const qid = e.target.value;
+                          const labelMap: Record<string, string> = {
+                            best: "最高画质",
+                            "1080": "1080P",
+                            "720": "720P",
+                            "480": "480P",
+                          };
+                          void persistUserPrefs(
+                            { ...prefs, default_video_quality: qid },
+                            `默认画质已设为：${labelMap[qid] || qid}`
+                          );
+                        }}
+                        wrapperClassName="w-full sm:w-44"
+                      >
+                        <option value="best">最高画质</option>
+                        <option value="1080">1080P</option>
+                        <option value="720">720P</option>
+                        <option value="480">480P</option>
+                      </CgSelect>
                     </div>
 
-                    <div className="space-y-1.5">
-                      <div className="flex flex-wrap items-center justify-between gap-1">
-                        <span className="cg-text-muted text-[11px]">
-                          保存目录（留空则跟随当前目录）
-                        </span>
-                        <div className="flex flex-wrap gap-1 text-[10px]">
-                          {[
-                            "/quark/RecordingMedia",
-                            "/gdrive/Videos",
-                            "/aliyun/Videos",
-                          ].map((vp) => (
-                            <button
-                              key={vp}
-                              type="button"
-                              onClick={() =>
-                                void persistUserPrefs(
-                                  { ...prefs, default_video_dir: vp },
-                                  `保存目录已设为 ${vp}`
-                                )
-                              }
-                              className="cg-tap cg-ink-tint cg-text rounded-lg px-2 py-0.5 font-mono font-medium"
+                    {(() => {
+                      const presetVideoDirs = selectableCloudDrives.map((d) => {
+                        const clean = d.mount_path.replace(/\/+$/, "");
+                        return {
+                          path: `${clean}/Videos`,
+                          label: `${getDriveDisplayLabel(d)} (${clean}/Videos)`,
+                        };
+                      });
+                      const trimmedDir = prefs.default_video_dir.trim();
+                      const isPresetDir = presetVideoDirs.some(
+                        (p) => p.path === trimmedDir
+                      );
+                      const videoDirSelectValue = customVideoDirOpen
+                        ? "__custom__"
+                        : !trimmedDir
+                          ? ""
+                          : isPresetDir
+                            ? trimmedDir
+                            : "__custom__";
+
+                      return (
+                        <div className="space-y-2.5 p-4">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <div className="cg-text font-semibold">保存目录</div>
+                              <p className="cg-text-muted mt-0.5 text-[10.5px]">
+                                留空时默认跟随当前浏览目录
+                              </p>
+                            </div>
+                            <CgSelect
+                              aria-label="视频默认保存目录"
+                              value={videoDirSelectValue}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                if (val === "") {
+                                  setCustomVideoDirOpen(false);
+                                  void persistUserPrefs(
+                                    { ...prefs, default_video_dir: "" },
+                                    "保存目录已设为：跟随当前目录"
+                                  );
+                                } else if (val === "__custom__") {
+                                  setCustomVideoDirOpen(true);
+                                } else {
+                                  setCustomVideoDirOpen(false);
+                                  void persistUserPrefs(
+                                    { ...prefs, default_video_dir: val },
+                                    `保存目录已设为 ${val}`
+                                  );
+                                }
+                              }}
+                              wrapperClassName="w-full sm:w-52"
                             >
-                              {vp}
-                            </button>
-                          ))}
+                              <option value="">跟随当前目录（默认）</option>
+                              {presetVideoDirs.length > 0 && (
+                                <optgroup label="已挂载网盘">
+                                  {presetVideoDirs.map((opt) => (
+                                    <option key={opt.path} value={opt.path}>
+                                      {opt.label}
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              )}
+                              <option value="__custom__">自定义路径...</option>
+                            </CgSelect>
+                          </div>
+
+                          {videoDirSelectValue === "__custom__" && (
+                            <div className="flex gap-2 pt-0.5">
+                              <input
+                                value={prefs.default_video_dir}
+                                onChange={(e) =>
+                                  setPrefs((p) => ({
+                                    ...p,
+                                    default_video_dir: e.target.value,
+                                  }))
+                                }
+                                onKeyDown={(e) =>
+                                  e.key === "Enter" &&
+                                  void persistUserPrefs(prefs, "已保存")
+                                }
+                                placeholder="例如 /quark/Videos"
+                                className="cg-well min-w-0 flex-1 rounded-xl bg-white px-3 py-1.5 font-mono text-xs"
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void persistUserPrefs(prefs, "已保存")
+                                }
+                                className="cg-btn-primary shrink-0 rounded-xl px-4 py-1.5 text-[11px] font-semibold"
+                              >
+                                保存
+                              </button>
+                            </div>
+                          )}
                         </div>
-                      </div>
-                      <div className="flex gap-2">
-                        <input
-                          value={prefs.default_video_dir}
-                          onChange={(e) =>
-                            setPrefs((p) => ({
-                              ...p,
-                              default_video_dir: e.target.value,
-                            }))
-                          }
-                          onKeyDown={(e) =>
-                            e.key === "Enter" &&
-                            void persistUserPrefs(prefs, "已保存")
-                          }
-                          placeholder="留空自动跟随，如 /gdrive/Videos"
-                          className="cg-well min-w-0 flex-1 rounded-xl bg-white px-3 py-1.5 font-mono text-xs"
-                        />
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void persistUserPrefs(prefs, "已保存")
-                          }
-                          className="cg-btn-primary shrink-0 rounded-xl px-4 py-1.5 text-[11px] font-semibold"
-                        >
-                          保存
-                        </button>
-                      </div>
-                    </div>
+                      );
+                    })()}
 
                     <div
                       onClick={() =>
@@ -1100,7 +1271,7 @@ const SettingsModalContent = memo(function SettingsModalContent({
                             : "已关闭"
                         )
                       }
-                      className="cg-divider flex cursor-pointer items-center justify-between gap-4 border-t pt-3"
+                      className="cg-tap flex cursor-pointer items-center justify-between gap-4 p-4"
                     >
                       <div>
                         <div className="cg-text font-semibold">
@@ -1358,10 +1529,10 @@ const SettingsModalContent = memo(function SettingsModalContent({
                   <div className="flex items-center justify-between gap-2">
                     <div>
                       <div className="cg-text text-[13.5px] font-bold">
-                        Pure 系列自动同步
+                        Pure 系列同步
                       </div>
                       <p className="cg-text-muted mt-0.5 text-[11px]">
-                        为 PureView · PureRead · PureNote 提供自动跨端同步
+                        为 PureView · PureRead · PureNote 选择统一同步网盘
                       </p>
                     </div>
                     <CgSwitch
@@ -1370,7 +1541,7 @@ const SettingsModalContent = memo(function SettingsModalContent({
                         setBridgeEnabled(next);
                         void (async () => {
                           const parsedPort = Number.parseInt(bridgePort, 10) || 5245;
-                          const targetRoot = syncRoot.trim() || "/gdrive/Pure Series";
+                          const targetRoot = syncRoot.trim();
                           setSavingBridge(true);
                           try {
                             const updated = await invoke<CompanionBridgeStatus>(
@@ -1382,12 +1553,13 @@ const SettingsModalContent = memo(function SettingsModalContent({
                                   allow_lan: bridgeAllowLan,
                                   sync_root: targetRoot,
                                   regenerate_token: false,
+                                  create_sync_dir: false,
                                 },
                               }
                             );
                             setBridgeStatus(updated);
                             onBridgeUpdated?.(updated);
-                            onToast(next ? "已开启 Pure 系列自动同步" : "已关闭同步中枢");
+                            onToast(next ? "已开启 Pure 系列同步中枢" : "已关闭同步中枢");
                           } catch (err) {
                             onToast(String(err));
                           } finally {
@@ -1395,11 +1567,121 @@ const SettingsModalContent = memo(function SettingsModalContent({
                           }
                         })();
                       }}
-                      label="启用自动同步"
+                      label="启用同步中枢"
                     />
                   </div>
 
-                  <div className="cg-card space-y-3 rounded-2xl p-4">
+                  <div className="cg-card space-y-3.5 rounded-2xl p-4">
+                    {/* 同步网盘选择（Pure 下拉框收纳：支持任意已挂载网盘，绝不自动建目录） */}
+                    <div className="cg-card-white space-y-3 rounded-xl p-3.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="cg-text text-xs font-semibold">
+                            同步网盘
+                          </div>
+                          <p className="cg-text-muted mt-0.5 text-[10.5px]">
+                            仅在选定网盘根下使用 Pure Series 目录，不自动创建到其他网盘
+                          </p>
+                        </div>
+                        <CgSelect
+                          aria-label="选择同步网盘"
+                          value={normalizedSyncRootPreview}
+                          onChange={(e) => setSyncRoot(e.target.value)}
+                          wrapperClassName="w-full sm:w-52"
+                        >
+                          <option value="">暂不指定（不自动创建）</option>
+                          {syncDriveOptions.length > 0 && (
+                            <optgroup label="已挂载网盘">
+                              {syncDriveOptions.map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
+                          {hasCustomExistingSyncRoot && (
+                            <optgroup label="当前配置">
+                              <option value={normalizedSyncRootPreview}>
+                                {normalizedSyncRootPreview}
+                              </option>
+                            </optgroup>
+                          )}
+                        </CgSelect>
+                      </div>
+
+                      {syncDriveOptions.length === 0 && (
+                        <div className="cg-divider flex items-center justify-between gap-2 border-t pt-2.5 text-[11px]">
+                          <span className="cg-text-muted">
+                            还没有已挂载的网盘，请先挂载任意网盘后再选择
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setSection("drives")}
+                            className="cg-text shrink-0 font-semibold hover:underline"
+                          >
+                            去挂载 →
+                          </button>
+                        </div>
+                      )}
+
+                      {normalizedSyncRootPreview ? (
+                        <div className="cg-divider space-y-2.5 border-t pt-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                            <span className="cg-text-muted">同步路径</span>
+                            <span className="cg-text font-mono text-[11px] font-semibold">
+                              {normalizedSyncRootPreview}
+                            </span>
+                          </div>
+                          <div
+                            onClick={() => setCreateSyncDirOnSave((v) => !v)}
+                            className="cg-tap flex cursor-pointer items-center justify-between gap-3"
+                          >
+                            <div className="min-w-0">
+                              <div className="cg-text text-[11.5px] font-medium">
+                                保存时立即创建 Pure Series 文件夹
+                              </div>
+                              <p className="cg-text-muted text-[10.5px]">
+                                关闭则仅记录配置，等待子应用首次写入时按需创建
+                              </p>
+                            </div>
+                            <CgSwitch checked={createSyncDirOnSave} />
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="cg-divider cg-text-muted border-t pt-2.5 text-[11px]">
+                          未指定同步网盘，PureCloud 不会主动向任何网盘创建文件夹。
+                        </div>
+                      )}
+
+                      <div className="flex justify-end pt-0.5">
+                        <button
+                          type="button"
+                          disabled={savingBridge}
+                          onClick={() =>
+                            handleSaveBridgeConfig(false, {
+                              createDir:
+                                Boolean(normalizedSyncRootPreview) &&
+                                createSyncDirOnSave,
+                            })
+                          }
+                          className="cg-btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-1.5 text-xs font-semibold disabled:opacity-50"
+                        >
+                          {savingBridge && (
+                            <DirectoryReadLoader
+                              variant="ring"
+                              size={13}
+                              color="#FFFFFF"
+                            />
+                          )}
+                          <span>
+                            {normalizedSyncRootPreview && createSyncDirOnSave
+                              ? "保存并创建目录"
+                              : "保存设置"}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+
                     {/* 静默同步与网盘健康状态概览（不转圈、不闪烁，进设置一眼可知同步结果与异常原因） */}
                     <div className="cg-card-white space-y-2 rounded-xl p-3 text-[11px]">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1576,40 +1858,7 @@ const SettingsModalContent = memo(function SettingsModalContent({
                       </button>
 
                       {showCompanionAdvanced && (
-                        <div className="mt-3 space-y-3.5">
-                          <div className="space-y-1.5">
-                            <div className="flex flex-wrap items-center justify-between gap-1.5">
-                              <span className="cg-text text-xs font-semibold">
-                                同步根目录
-                              </span>
-                              <div className="flex flex-wrap gap-1">
-                                {QUICK_SYNC_ROOTS.map((preset) => (
-                                  <button
-                                    key={preset.path}
-                                    type="button"
-                                    onClick={() => {
-                                      triggerHaptic("light");
-                                      setSyncRoot(preset.path);
-                                    }}
-                                    className={`cg-tap rounded-lg px-2 py-0.5 text-[10.5px] ${
-                                      normalizedSyncRootPreview === preset.path
-                                        ? "bg-white cg-text font-semibold shadow-2xs"
-                                        : "cg-text-muted"
-                                    }`}
-                                  >
-                                    {preset.label}
-                                  </button>
-                                ))}
-                              </div>
-                            </div>
-                            <input
-                              value={syncRoot}
-                              onChange={(e) => setSyncRoot(e.target.value)}
-                              placeholder="/gdrive/Pure Series"
-                              className="cg-well w-full rounded-xl bg-white px-3 py-2 font-mono text-xs"
-                            />
-                          </div>
-
+                        <div className="mt-3 space-y-3">
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="flex flex-wrap items-center gap-2">
                               <span className="cg-text-muted text-[11px]">端口</span>
@@ -1638,7 +1887,9 @@ const SettingsModalContent = memo(function SettingsModalContent({
                               <button
                                 type="button"
                                 disabled={savingBridge}
-                                onClick={() => handleSaveBridgeConfig(true)}
+                                onClick={() =>
+                                  handleSaveBridgeConfig(true, { createDir: false })
+                                }
                                 className="cg-btn-secondary inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-[11px] font-semibold"
                               >
                                 <KeyRound className="h-3 w-3" />
@@ -1647,7 +1898,9 @@ const SettingsModalContent = memo(function SettingsModalContent({
                               <button
                                 type="button"
                                 disabled={savingBridge}
-                                onClick={() => handleSaveBridgeConfig(false)}
+                                onClick={() =>
+                                  handleSaveBridgeConfig(false, { createDir: false })
+                                }
                                 className="cg-btn-primary inline-flex items-center gap-1 rounded-xl px-3.5 py-1.5 text-xs font-semibold disabled:opacity-50"
                               >
                                 {savingBridge && (
@@ -1657,7 +1910,7 @@ const SettingsModalContent = memo(function SettingsModalContent({
                                     color="#FFFFFF"
                                   />
                                 )}
-                                <span>保存生效</span>
+                                <span>应用网络参数</span>
                               </button>
                             </div>
                           </div>

@@ -14,7 +14,6 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { AnimatePresence, motion } from "framer-motion";
 import {
-  ChevronRight,
   Folder,
   FolderOpen,
   HardDrive,
@@ -22,6 +21,7 @@ import {
   Plus,
   QrCode,
   RefreshCw,
+  Settings2,
   ShoppingBasket,
   Smartphone,
   Trash2,
@@ -47,7 +47,7 @@ import { WorkspaceHeader } from "./components/Layout/WorkspaceHeader";
 import { HomeWorkspace } from "./components/Home/HomeWorkspace";
 import { DriveBrandIcon, getFileTypeLabel } from "./components/ui/FileTypeIcon";
 import { CgDialogFrame } from "./components/ui/Primitives";
-import { DriveMountDrawer, type DrawerBrandTab } from "./components/Drives/DriveMountDrawer";
+import { type DrawerBrandTab } from "./components/Drives/DriveMountDrawer";
 import { SettingsModal } from "./components/Settings/SettingsModal";
 import { MediaPreviewModal } from "./components/Preview/MediaPreviewModal";
 import { FileContextMenu } from "./components/Browser/FileContextMenu";
@@ -353,12 +353,10 @@ export default function App() {
     });
   }, []);
 
-  // 抽屉与弹窗状态（右侧导航抽屉与全局设置由 uiOverlayStore 隔离订阅，开关时不重渲染主树）
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [drawerBrand, setDrawerBrand] = useState<DrawerBrandTab>("aliyun");
+  // 弹窗状态（右侧导航抽屉与全局设置由 uiOverlayStore 隔离订阅，开关时不重渲染主树）
   const [syncModalOpen, setSyncModalOpen] = useState(false);
   const [ingestModalOpen, setIngestModalOpen] = useState(false);
-  const [bridgeMediaRoot, setBridgeMediaRoot] = useState<string>("/quark/RecordingMedia");
+  const [bridgeMediaRoot, setBridgeMediaRoot] = useState<string>("");
   const [previewEntry, setPreviewEntry] = useState<FsEntry | null>(null);
   const [navDirection, setNavDirection] = useState<number>(1);
   const recentActivity = useRecentActivity();
@@ -1162,14 +1160,15 @@ export default function App() {
         openSettingsModal("devices");
         return;
       }
+      let target: DrawerBrandTab = "aliyun";
       if (isCoreDriveBrand(brand) || brand === "more") {
-        setDrawerBrand(brand);
+        target = brand;
       } else if (!brand || brand === "all") {
-        setDrawerBrand("aliyun");
+        target = "aliyun";
       } else {
-        setDrawerBrand("more");
+        target = "more";
       }
-      setDrawerOpen(true);
+      openSettingsModal("drives", target);
     },
     []
   );
@@ -1891,31 +1890,43 @@ export default function App() {
     navigateTo(idx <= 0 ? "/" : cur.slice(0, idx));
   }, [navigateTo]);
 
+  const hasStandbyGdrive = useMemo(
+    () =>
+      (engineStatus?.standby_drives ?? []).some(
+        (mp) => mp.toLowerCase() === "/gdrive" || mp.toLowerCase().startsWith("/gdrive/")
+      ),
+    [engineStatus?.standby_drives]
+  );
+
+  // 菜单仅展示首页与「已实际挂载」的网盘（不在菜单默认平铺未挂载网盘；挂载在设置中完成，挂载后即时出现在菜单）
   const visibleDriveTabs = useMemo<DriveNavTabItem[]>(() => {
     const tabs: DriveNavTabItem[] = [
       { key: "all", label: "首页", mobileLabel: "首页", rootPath: "/" },
     ];
-    const coreSpecs: DriveNavTabItem[] = CORE_DRIVE_BRANDS.map((key) => ({
-      key,
-      label: DRIVE_META[key].label,
-      mobileLabel: key === "gdrive" ? "Google" : DRIVE_META[key].shortLabel,
-      rootPath: resolveCoreMountPath(key, drives),
-    }));
     const primaryCoreDrives = new Set<MountedDriveSummary>();
-    for (const c of coreSpecs) {
-      const primary = findPrimaryCoreDrive(c.key as CoreDriveBrand, drives);
-      if (primary) primaryCoreDrives.add(primary);
-      const explicitlyHidden = primary?.show_on_home === false;
-      if (!explicitlyHidden) {
-        tabs.push(c);
+    for (const key of CORE_DRIVE_BRANDS) {
+      const primary = findPrimaryCoreDrive(key, drives);
+      const mountedAndActive = Boolean(primary && !primary.disabled);
+      const gdriveInStandby = key === "gdrive" && hasStandbyGdrive;
+      if (!mountedAndActive && !gdriveInStandby) {
+        continue;
       }
+      if (primary) {
+        primaryCoreDrives.add(primary);
+      }
+      if (primary?.show_on_home === false) {
+        continue;
+      }
+      tabs.push({
+        key,
+        label: DRIVE_META[key].label,
+        mobileLabel: key === "gdrive" ? "Google" : DRIVE_META[key].shortLabel,
+        rootPath: resolveCoreMountPath(key, drives),
+      });
     }
     for (const d of drives) {
       if (
         !primaryCoreDrives.has(d) &&
-        d.kind !== "aliyun" &&
-        d.kind !== "quark" &&
-        d.kind !== "gdrive" &&
         d.kind !== "local" &&
         d.kind !== "computer" &&
         !d.mount_path.toLowerCase().startsWith("/pc_") &&
@@ -1932,7 +1943,7 @@ export default function App() {
       }
     }
     return tabs;
-  }, [drives]);
+  }, [drives, hasStandbyGdrive]);
 
   const foundTabIdx = visibleDriveTabs.findIndex((t) => t.key === activeTab);
   const activeTabIndex = foundTabIdx >= 0 ? foundTabIdx : 0;
@@ -2050,7 +2061,6 @@ export default function App() {
       if (
         e.key === "Backspace" &&
         !isEditing &&
-        !drawerOpen &&
         !getOverlaySnapshot().settingsOpen &&
         !getOverlaySnapshot().rightDrawerOpen &&
         !syncModalOpen &&
@@ -2075,7 +2085,6 @@ export default function App() {
     searchQuery,
     desktopSearchOpen,
     deepSearchResults,
-    drawerOpen,
     syncModalOpen,
     ingestModalOpen,
     previewEntry,
@@ -2101,7 +2110,6 @@ export default function App() {
   const anyModalOrBlockingOverlayOpen = Boolean(
     basketExpanded ||
       selectionMode ||
-      drawerOpen ||
       syncModalOpen ||
       ingestModalOpen ||
       previewEntry ||
@@ -2211,16 +2219,15 @@ export default function App() {
     () => navigateTo(currentPathRef.current, true),
     [navigateTo]
   );
-  const handleOpenMountFromFab = useCallback(
-    () => openMountWizard(activeTab === "all" ? "aliyun" : activeTab),
-    [openMountWizard, activeTab]
+  const handleOpenDriveSettings = useCallback(
+    () => openSettingsModal("drives"),
+    []
   );
-  const handleCloseMountDrawer = useCallback(() => setDrawerOpen(false), []);
   const handleMountedDrive = useCallback(
     async (mounted: MountedDriveSummary) => {
       invalidateDirectoryCache();
       const list = await loadDrives();
-      setDrawerOpen(false);
+      closeSettingsModal();
       if (mounted.show_on_home !== false) {
         navigateTo(mounted.mount_path, true);
       } else if (list.length > 0) {
@@ -2234,9 +2241,21 @@ export default function App() {
       invalidateDirectoryCache();
       setDrives(next);
       writePersistedDrivesSnapshot(next);
-      await loadDirectory(currentPathRef.current, true);
+      const cur = currentPathRef.current;
+      if (cur !== "/" && !cur.startsWith("/local") && !cur.startsWith("/computer")) {
+        const stillMounted = next.some(
+          (d) =>
+            !d.disabled &&
+            (cur === d.mount_path || cur.startsWith(`${d.mount_path}/`))
+        );
+        if (!stillMounted) {
+          navigateTo("/", true);
+          return;
+        }
+      }
+      await loadDirectory(cur, true);
     },
-    [loadDirectory]
+    [loadDirectory, navigateTo]
   );
 
   // ==================== 120Hz 原生感下拉刷新同步（Android 触屏 + Windows 鼠标顶拉） ====================
@@ -2469,8 +2488,8 @@ export default function App() {
         onToggleCollapse={handleToggleDesktopSidebar}
         onSelectDriveTab={handleSelectDriveTab}
         onPrefetchDir={prefetchDirectory}
-        onOpenMountWizard={openMountWizard}
         onOpenSettings={openSettingsModal}
+        onOpenDriveSettings={handleOpenDriveSettings}
         onToggleBasket={handleToggleBasket}
         onRefreshProbe={handleRefreshProbe}
       />
@@ -2523,7 +2542,6 @@ export default function App() {
           onCloseMobileSearch={handleCloseMobileSearch}
           onOpenIngest={handleOpenIngest}
           onOpenSync={handleOpenSync}
-          onOpenMountWizard={openMountWizard}
           onOpenSettings={openSettingsModal}
           onOpenRightDrawer={openRightDrawer}
           desktopSidebarCollapsed={desktopSidebarCollapsed}
@@ -2689,66 +2707,40 @@ export default function App() {
               </div>
             )}
 
-            {/* 场景 1：首次使用引导 */}
+            {/* 场景 1：首次使用引导（Pure 极简欢迎页，统一引导至「设置 → 网盘」挂载或扫码同步） */}
             {showWelcomeOnboarding ? (
-              <div className="mx-auto mt-4 max-w-3xl sm:mt-8">
-                <div className="liquid-surface relative overflow-hidden rounded-[28px] p-6 sm:p-10">
+              <div className="mx-auto mt-10 max-w-md sm:mt-16">
+                <div className="liquid-surface relative overflow-hidden rounded-[28px] p-7 text-center sm:p-9">
                   <div
                     aria-hidden="true"
                     className="liquid-refract-rim absolute inset-x-12 top-0 h-[1px]"
                   />
-                  <div className="flex flex-col items-center text-center">
-                    <h2 className="cg-text text-2xl font-bold tracking-tight">
-                      连接你的网盘
-                    </h2>
-                    <p className="cg-text-muted mt-2 max-w-md text-xs leading-relaxed">
-                      添加常用网盘，或扫码从电脑一键同步配置。
-                    </p>
+                  <div className="cg-icon-lens mx-auto flex h-14 w-14 items-center justify-center rounded-2xl">
+                    <HardDrive className="cg-text h-6 w-6" />
                   </div>
+                  <h2 className="cg-text mt-4 text-xl font-bold tracking-tight">
+                    连接你的网盘空间
+                  </h2>
+                  <p className="cg-text-muted mt-2 text-xs leading-relaxed">
+                    在「设置 → 网盘」中挂载你常用的网盘，挂载后将自动出现在菜单中；也可扫码从其他设备一键同步配置。
+                  </p>
 
-                  <div className="mt-7 grid grid-cols-1 gap-3.5 sm:grid-cols-3">
-                    {CORE_DRIVE_BRANDS.map((key) => {
-                      const meta = DRIVE_META[key];
-                      return (
-                        <button
-                          key={key}
-                          type="button"
-                          onClick={() => openMountWizard(key)}
-                          className="cg-drive-tile group flex items-center gap-3.5 rounded-[22px] p-4.5 text-left sm:flex-col sm:items-start sm:justify-between sm:p-5"
-                        >
-                          <div className="cg-icon-lens flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl">
-                            <DriveBrandIcon kind={key} size={27} />
-                          </div>
-                          <div className="min-w-0 flex-1 sm:mt-4">
-                            <h3 className="cg-text text-[14.5px] font-bold">
-                              {meta.label}
-                            </h3>
-                            <p className="cg-text-muted mt-1 line-clamp-2 text-[11px] leading-relaxed">
-                              {meta.tagline}
-                            </p>
-                          </div>
-                          <ChevronRight className="cg-text-subtle h-4 w-4 shrink-0 sm:hidden" />
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
+                  <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
                     <button
                       type="button"
-                      onClick={() => setSyncModalOpen(true)}
-                      className="cg-btn-primary inline-flex items-center gap-2 rounded-2xl px-5 py-3 text-xs font-semibold"
+                      onClick={() => openSettingsModal("drives")}
+                      className="cg-btn-primary inline-flex items-center gap-2 rounded-2xl px-5 py-2.5 text-xs font-semibold"
                     >
-                      <QrCode className="h-4 w-4" />
-                      <span>扫码同步</span>
+                      <Settings2 className="h-4 w-4" />
+                      <span>前往设置挂载网盘</span>
                     </button>
                     <button
                       type="button"
-                      onClick={() => openMountWizard("more")}
-                      className="cg-btn-secondary inline-flex items-center gap-1.5 rounded-2xl px-4.5 py-3 text-xs font-semibold"
+                      onClick={() => setSyncModalOpen(true)}
+                      className="cg-btn-secondary inline-flex items-center gap-2 rounded-2xl px-4.5 py-2.5 text-xs font-semibold"
                     >
-                      <Plus className="h-3.5 w-3.5" />
-                      <span>更多网盘</span>
+                      <QrCode className="h-4 w-4" />
+                      <span>扫码同步</span>
                     </button>
                   </div>
                 </div>
@@ -3146,26 +3138,18 @@ export default function App() {
         </main>
       </div>
 
-      {/* ==================== 抽屉、预览灯箱、设置与自适应操作菜单 ==================== */}
-      <DriveMountDrawer
-        open={drawerOpen}
-        initialBrand={drawerBrand}
-        drives={drives}
-        engineStatus={engineStatus}
-        onClose={handleCloseMountDrawer}
-        onMounted={handleMountedDrive}
-        onDrivesChanged={handleDrivesChanged}
-        onRefreshProbe={handleRefreshProbe}
-        onToast={showToast}
-      />
-
+      {/* ==================== 设置（含网盘挂载、同步与全局偏好）、预览灯箱与自适应操作菜单 ==================== */}
       <SettingsModal
         status={engineStatus}
+        drives={drives}
         currentPath={currentPath}
         inkColor={inkColor}
         onInkColorChange={setInkColor}
         onClose={closeSettingsModal}
         onOpenSync={handleOpenSync}
+        onMountedDrive={handleMountedDrive}
+        onDrivesChanged={handleDrivesChanged}
+        onRefreshProbe={handleRefreshProbe}
         onStatusUpdated={handleSettingsStatusUpdated}
         onBridgeUpdated={handleBridgeUpdated}
         onDevicesChanged={handleDevicesChanged}
@@ -3275,7 +3259,6 @@ export default function App() {
       {/* ==================== 右下角悬浮 `+` 快捷操作菜单 ==================== */}
       <FloatingActionMenuHost
         blockingOverlayOpen={anyModalOrBlockingOverlayOpen}
-        isHome={currentPath === "/"}
         canMutateHere={
           currentPath !== "/" &&
           !unmountedBrand &&
@@ -3290,11 +3273,11 @@ export default function App() {
         onOpenMkdir={handleOpenMkdir}
         onOpenIngest={handleOpenIngest}
         onOpenSync={handleOpenSync}
-        onOpenMountWizard={handleOpenMountFromFab}
+        onOpenSettings={openSettingsModal}
         onRefreshDir={handleRefreshDirFromFab}
       />
 
-      {/* ==================== 右侧滑出导航抽屉（Right Slide-out Drawer） ==================== */}
+      {/* ==================== 左侧滑出导航抽屉 ==================== */}
       <RightNavDrawer
         visibleDriveTabs={visibleDriveTabs}
         activeTab={activeTab}
@@ -3306,7 +3289,7 @@ export default function App() {
         gestureDisabled={anyModalOrBlockingOverlayOpen}
         onSelectDriveTab={handleSelectDriveTab}
         onPrefetchDir={prefetchDirectory}
-        onOpenMountWizard={openMountWizard}
+        onOpenDriveSettings={handleOpenDriveSettings}
         onOpenSettings={openSettingsModal}
       />
 

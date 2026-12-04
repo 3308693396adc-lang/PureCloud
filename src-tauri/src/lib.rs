@@ -772,12 +772,6 @@ async fn mount_aliyun(
 ) -> Result<MountedDriveSummary, String> {
     let (client, base_url, token) = get_api_ctx(&state).await?;
     let res = storage::mount_aliyun_drive(&client, &base_url, &token, input).await?;
-    companion_bridge::spawn_ensure_pure_series_tree_on_mount(
-        client,
-        base_url,
-        token,
-        res.mount_path.clone(),
-    );
     sync_storage_count_and_emit(&app, &state).await;
     Ok(res)
 }
@@ -790,12 +784,6 @@ async fn mount_quark(
 ) -> Result<MountedDriveSummary, String> {
     let (client, base_url, token) = get_api_ctx(&state).await?;
     let res = storage::mount_quark_drive(&client, &base_url, &token, input).await?;
-    companion_bridge::spawn_ensure_pure_series_tree_on_mount(
-        client,
-        base_url,
-        token,
-        res.mount_path.clone(),
-    );
     sync_storage_count_and_emit(&app, &state).await;
     Ok(res)
 }
@@ -829,12 +817,6 @@ async fn mount_gdrive(
     let (client, base_url, token) = get_api_ctx(&state).await?;
     let res = storage::mount_google_drive(&client, &base_url, &token, input).await?;
     vpn_guard::remove_standby_mounts(&data_dir, std::slice::from_ref(&res.mount_path));
-    companion_bridge::spawn_ensure_pure_series_tree_on_mount(
-        client,
-        base_url,
-        token,
-        res.mount_path.clone(),
-    );
     sync_storage_count_and_emit(&app, &state).await;
     Ok(res)
 }
@@ -914,12 +896,6 @@ async fn mount_generic_drive(
     let show_on_home = input.show_on_home.unwrap_or(true);
     let (client, base_url, token) = get_api_ctx(&state).await?;
     let mut res = storage::mount_generic_drive(&client, &base_url, &token, input).await?;
-    companion_bridge::spawn_ensure_pure_series_tree_on_mount(
-        client,
-        base_url,
-        token,
-        res.mount_path.clone(),
-    );
     {
         let mut mgr = state.manager.lock().await;
         mgr.config.set_drive_hidden(&res.mount_path, !show_on_home);

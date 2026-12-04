@@ -29,7 +29,6 @@ import {
 import {
   DRIVE_META,
   findPrimaryCoreDrive,
-  isCoreDriveBrand,
   SPRING_DRAWER,
   SPRING_LIQUID,
   type BaiduAuthStatus,
@@ -49,11 +48,13 @@ import {
   GdriveAuthLoader,
 } from "../Loaders/LdrsIndicators";
 import { DriveBrandIcon } from "../ui/FileTypeIcon";
+import { CgSelect } from "../ui/Primitives";
 
 export type DrawerBrandTab = CoreDriveBrand | "more";
 
 interface DriveMountDrawerProps {
   open: boolean;
+  embedded?: boolean;
   initialBrand: DrawerBrandTab;
   drives: MountedDriveSummary[];
   engineStatus: EngineStatusSnapshot | null;
@@ -69,25 +70,16 @@ interface DrawerFeedback {
   text: string;
 }
 
-const BRAND_KEYS: DrawerBrandTab[] = [
-  "aliyun",
-  "quark",
-  "gdrive",
-  "baidu",
-  "pan123",
-  "more",
+const BRAND_SELECT_OPTIONS: readonly {
+  value: DrawerBrandTab;
+  label: string;
+}[] = [
+  { value: "aliyun", label: "阿里云盘" },
+  { value: "quark", label: "夸克网盘" },
+  { value: "gdrive", label: "Google Drive" },
+  { value: "baidu", label: "百度网盘" },
+  { value: "pan123", label: "123云盘" },
 ];
-const BRAND_SHORT_LABELS: Record<DrawerBrandTab, string> = {
-  aliyun: "阿里云盘",
-  quark: "夸克网盘",
-  gdrive: "Google",
-  baidu: "百度网盘",
-  pan123: "123云盘",
-  more: "更多",
-};
-/** 品牌分段切换每行列数（3 列 × 2 行） */
-const BRAND_GRID_COLS = 3;
-const BRAND_GRID_ROWS = Math.ceil(BRAND_KEYS.length / BRAND_GRID_COLS);
 
 /** OpenList 驱动模板加载失败时的安全兜底默认参数（与 OpenList v4 驱动 meta.go 默认值一致） */
 const BAIDU_FALLBACK_ADDITION: Record<string, unknown> = {
@@ -116,6 +108,7 @@ const PAN123_FALLBACK_ADDITION: Record<string, unknown> = {
 
 export const DriveMountDrawer = memo(function DriveMountDrawer({
   open,
+  embedded = false,
   initialBrand,
   drives,
   engineStatus,
@@ -891,215 +884,236 @@ export const DriveMountDrawer = memo(function DriveMountDrawer({
   );
   const gdriveReachable = engineStatus?.google_drive.reachable ?? false;
   const isWaitingLoopback = Boolean(gdLoopbackSession);
-  const brandIdx = Math.max(0, BRAND_KEYS.indexOf(brand));
-  const brandCol = brandIdx % BRAND_GRID_COLS;
-  const brandRow = Math.floor(brandIdx / BRAND_GRID_COLS);
-  const primaryCoreDriveIds = new Set<number>();
-  for (const key of BRAND_KEYS) {
-    if (isCoreDriveBrand(key)) {
-      const p = findPrimaryCoreDrive(key, drives);
-      if (p) primaryCoreDriveIds.add(p.id);
-    }
-  }
+  const cloudDrives = drives.filter(
+    (d) =>
+      d.kind !== "local" &&
+      d.kind !== "computer" &&
+      !d.mount_path.toLowerCase().startsWith("/local") &&
+      !d.mount_path.toLowerCase().startsWith("/computer") &&
+      !d.mount_path.toLowerCase().startsWith("/pc_")
+  );
 
-  return (
-    <AnimatePresence>
-      {open && (
-        <>
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.16 }}
-            onClick={onClose}
-            className="cg-overlay fixed inset-0 z-40"
-          />
+  const brandSelectorBlock = (
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex items-center gap-2">
+        <span className="cg-icon-lens flex h-8 w-8 shrink-0 items-center justify-center rounded-xl">
+          {brand === "more" ? (
+            <Sparkles className="cg-text h-4 w-4" />
+          ) : (
+            <DriveBrandIcon kind={brand} size={18} />
+          )}
+        </span>
+        <div>
+          <div className="cg-text text-xs font-bold">
+            {embedded ? "挂载或更新网盘" : "选择网盘类型"}
+          </div>
+          <div className="cg-text-muted text-[10.5px]">
+            挂载成功后将自动显示在导航菜单中
+          </div>
+        </div>
+      </div>
+      <CgSelect
+        aria-label="选择要挂载的网盘类型"
+        value={brand}
+        onChange={(e) => handleSelectBrand(e.target.value as DrawerBrandTab)}
+        wrapperClassName="w-full sm:w-48"
+      >
+        <optgroup label="常用网盘">
+          {BRAND_SELECT_OPTIONS.map((opt) => {
+            const mounted = findPrimaryCoreDrive(opt.value as CoreDriveBrand, drives);
+            const suffix = mounted
+              ? mounted.disabled
+                ? " · 已暂停"
+                : mounted.status === "work"
+                  ? " · 已挂载"
+                  : " · 需检查"
+              : "";
+            return (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+                {suffix}
+              </option>
+            );
+          })}
+        </optgroup>
+        <optgroup label="更多驱动">
+          <option value="more">其他网盘 (115 / OneDrive / WebDAV...)</option>
+        </optgroup>
+      </CgSelect>
+    </div>
+  );
 
-          <motion.aside
-            initial={{ x: "100%" }}
-            animate={{ x: 0 }}
-            exit={{ x: "100%" }}
-            transition={SPRING_DRAWER}
-            className="liquid-glass-elevated cg-gpu-layer cg-text fixed inset-x-2.5 top-2.5 bottom-2.5 z-50 flex flex-col overflow-hidden rounded-[26px] sm:inset-x-auto sm:top-3 sm:right-3 sm:bottom-3 sm:w-[460px]"
-          >
-            <div
-              aria-hidden="true"
-              className="liquid-refract-rim absolute inset-x-8 top-0 z-20 h-[1px]"
-            />
+  const mountedOverviewSection = embedded ? (
+    <section className="space-y-2.5">
+      <div className="flex items-center justify-between gap-2">
+        <div>
+          <div className="cg-text text-[13.5px] font-bold">已挂载网盘</div>
+          <p className="cg-text-muted mt-0.5 text-[11px]">
+            已启用的网盘会自动出现在导航菜单，隐藏后仍可用于后台转存
+          </p>
+        </div>
+        {cloudDrives.length > 0 && (
+          <span className="cg-num cg-ink-tint cg-text rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold">
+            {cloudDrives.length} 个
+          </span>
+        )}
+      </div>
 
-            {/* 顶部导航 */}
-            <div className="cg-divider shrink-0 border-b bg-[#FAFBFD] px-5 pt-4 pb-3.5">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-3">
-                  <div className="cg-icon-lens flex h-10 w-10 items-center justify-center rounded-2xl">
-                    {brand === "more" ? (
-                      <Sparkles className="cg-text h-4.5 w-4.5" />
-                    ) : (
-                      <DriveBrandIcon kind={brand} size={23} />
-                    )}
-                  </div>
-                  <div>
-                    <h2 className="cg-text text-[15.5px] font-bold tracking-tight">
-                      网盘管理
-                    </h2>
-                    <p className="cg-text-muted text-[11px]">
-                      连接或管理你的网盘空间
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="cg-btn-secondary flex h-8 w-8 items-center justify-center rounded-xl"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-
-              {/* 六格网盘品牌 CNC 分段切换（3 列 × 2 行） */}
-              <div className="liquid-pill-track relative mt-3.5 grid grid-cols-3 rounded-xl p-0.5">
-                <div
-                  style={{
-                    width: `calc((100% - 4px) / ${BRAND_GRID_COLS})`,
-                    height: `calc((100% - 4px) / ${BRAND_GRID_ROWS})`,
-                    transform: `translate3d(${brandCol * 100}%, ${brandRow * 100}%, 0)`,
-                    transition: "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)",
-                  }}
-                  className="pointer-events-none absolute top-0.5 left-0.5 rounded-[9px] bg-white shadow-2xs ring-1 ring-slate-900/[0.06]"
-                />
-                {BRAND_KEYS.map((key) => {
-                  const isSel = brand === key;
-                  const mountedItem =
-                    key !== "more"
-                      ? findPrimaryCoreDrive(key, drives)
-                      : drives.find(
-                          (d) =>
-                            !primaryCoreDriveIds.has(d.id) &&
-                            d.kind !== "aliyun" &&
-                            d.kind !== "quark" &&
-                            d.kind !== "gdrive" &&
-                            d.kind !== "local" &&
-                            d.kind !== "computer" &&
-                            !d.mount_path.toLowerCase().startsWith("/pc_")
-                        );
-                  const isWork =
-                    key === "more"
-                      ? Boolean(mountedItem)
-                      : Boolean(
-                          mountedItem &&
-                            mountedItem.status === "work" &&
-                            !mountedItem.disabled
-                        );
-                  const hasMountIssue = Boolean(
-                    mountedItem &&
-                      !mountedItem.disabled &&
-                      mountedItem.status !== "work"
-                  );
-                  // 百度仅授权分享转存、尚未挂载时以空心圆点提示
-                  const showDot = Boolean(
-                    mountedItem || (key === "baidu" && baiduAuth?.configured)
-                  );
-                  return (
-                    <button
-                      key={key}
-                      type="button"
-                      onClick={() => handleSelectBrand(key)}
-                      className={`cg-tap relative z-10 flex items-center justify-center gap-1 rounded-[9px] py-2 text-[11px] whitespace-nowrap sm:text-xs ${
-                        isSel ? "cg-text font-semibold" : "cg-text-muted"
+      {cloudDrives.length === 0 ? (
+        <div className="cg-card rounded-2xl px-4 py-3.5 text-xs">
+          <div className="cg-text-muted">
+            尚未挂载网盘，可在下方下拉框选择任意网盘接入。
+          </div>
+        </div>
+      ) : (
+        <div className="cg-card divide-y divide-slate-900/[0.06] overflow-hidden rounded-2xl">
+          {cloudDrives.map((d) => {
+            const visible = d.show_on_home !== false;
+            const online = !d.disabled && d.status === "work";
+            return (
+              <div
+                key={d.id}
+                className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5"
+              >
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <DriveBrandIcon kind={d.kind} size={20} className="shrink-0" />
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="cg-text truncate text-xs font-semibold">
+                        {d.remark || d.mount_path}
+                      </span>
+                      <span className="cg-text-muted font-mono text-[10.5px]">
+                        {d.mount_path}
+                      </span>
+                      <span
+                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                          online
+                            ? "bg-emerald-500"
+                            : d.disabled
+                              ? "bg-slate-300"
+                              : "bg-amber-500"
+                        }`}
+                      />
+                    </div>
+                    <div
+                      className={`truncate text-[10.5px] ${
+                        !d.disabled && d.status !== "work"
+                          ? "text-rose-600"
+                          : "cg-text-muted"
                       }`}
                     >
-                      {key !== "more" ? (
-                        <DriveBrandIcon kind={key} size={14} />
-                      ) : (
-                        <Layers className="h-3.5 w-3.5 shrink-0" />
-                      )}
-                      <span>{BRAND_SHORT_LABELS[key]}</span>
-                      {showDot && (
-                        <span
-                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                            isWork
-                              ? "bg-emerald-500"
-                              : hasMountIssue
-                                ? "bg-rose-500"
-                                : "border border-slate-400 bg-transparent"
-                          }`}
-                        />
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  window.requestAnimationFrame(() => {
-                    openSettingsModal("devices");
-                  });
-                }}
-                className="cg-tap cg-text-muted mt-2.5 flex w-full items-center justify-between rounded-xl border border-slate-900/[0.06] bg-white px-3 py-1.5 text-[11px] hover:border-slate-900/15 hover:text-[var(--cg-ink)]"
-              >
-                <span>
-                  {typeof window !== "undefined" && window.CloudGlassAndroid
-                    ? "管理本地文件或连接电脑？"
-                    : "管理本地磁盘或共享给手机？"}
-                </span>
-                <span className="cg-text font-semibold">设备设置 →</span>
-              </button>
-            </div>
-
-            {/* 抽屉滚动主体 */}
-            <div className="flex-1 space-y-4 overflow-y-auto bg-white p-5">
-              {/* 就地即时反馈横幅 */}
-              <AnimatePresence initial={false}>
-                {feedback && (
-                  <motion.div
-                    initial={{ opacity: 0, y: -6 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: -6 }}
-                    transition={SPRING_LIQUID}
-                    className={`flex items-start justify-between gap-2.5 rounded-2xl border px-3.5 py-2.5 text-xs leading-relaxed ${
-                      feedback.kind === "error"
-                        ? "border-rose-200 bg-rose-50/90 font-medium text-rose-700"
-                        : feedback.kind === "success"
-                        ? "border-emerald-200 bg-emerald-50/90 font-medium text-emerald-800"
-                        : "cg-divider cg-ink-tint cg-text"
-                    }`}
-                  >
-                    <div className="flex items-start gap-2">
-                      {feedback.kind === "error" ? (
-                        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
-                      ) : feedback.kind === "success" ? (
-                        <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
-                      ) : brand === "gdrive" ? (
-                        <GdriveAuthLoader
-                          variant="orbit"
-                          size={16}
-                          className="cg-text mt-0.5"
-                        />
-                      ) : (
-                        <DirectoryReadLoader
-                          variant="ring"
-                          size={15}
-                          className="cg-text mt-0.5"
-                        />
-                      )}
-                      <span className="break-words">{feedback.text}</span>
+                      {d.disabled
+                        ? "已暂停"
+                        : d.status === "work"
+                          ? visible
+                            ? "已在线 · 显示在菜单"
+                            : "已在线 · 仅后台保活"
+                          : d.status_message || d.status}
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setFeedback(null)}
-                      className="cg-tap shrink-0 rounded-full p-0.5 opacity-70 hover:opacity-100"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  </motion.div>
-                )}
-              </AnimatePresence>
+                  </div>
+                </div>
 
-              {/* 当前网盘已挂载实时状态卡片 */}
-              {activeMounted && (
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => handleToggleHomeVisibility(d)}
+                    title={visible ? "从菜单隐藏（保留后台转存）" : "恢复在菜单显示"}
+                    className="cg-btn-secondary inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[10.5px] font-medium"
+                  >
+                    {visible ? (
+                      <>
+                        <Eye className="h-3 w-3" />
+                        <span>菜单显示</span>
+                      </>
+                    ) : (
+                      <>
+                        <EyeOff className="h-3 w-3" />
+                        <span>已隐藏</span>
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleToggleDrive(d)}
+                    className="cg-btn-secondary inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[10.5px] font-medium"
+                  >
+                    <Power className="h-3 w-3" />
+                    <span>{d.disabled ? "启用" : "暂停"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleUnmountDrive(d)}
+                    title="卸载网盘"
+                    className="cg-btn-secondary inline-flex items-center justify-center rounded-lg p-1.5 text-rose-600 hover:border-rose-200 hover:bg-rose-50"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  ) : null;
+
+  const bodyContent = (
+    <div className={embedded ? "space-y-4" : "flex-1 space-y-4 overflow-y-auto bg-white p-5"}>
+      {mountedOverviewSection}
+
+      {embedded && <div className="cg-divider border-t" />}
+
+      {embedded && <div className="cg-card rounded-2xl p-3.5">{brandSelectorBlock}</div>}
+
+      {/* 就地即时反馈横幅 */}
+      <AnimatePresence initial={false}>
+        {feedback && (
+          <motion.div
+            initial={{ opacity: 0, y: -6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={SPRING_LIQUID}
+            className={`flex items-start justify-between gap-2.5 rounded-2xl border px-3.5 py-2.5 text-xs leading-relaxed ${
+              feedback.kind === "error"
+                ? "border-rose-200 bg-rose-50/90 font-medium text-rose-700"
+                : feedback.kind === "success"
+                ? "border-emerald-200 bg-emerald-50/90 font-medium text-emerald-800"
+                : "cg-divider cg-ink-tint cg-text"
+            }`}
+          >
+            <div className="flex items-start gap-2">
+              {feedback.kind === "error" ? (
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+              ) : feedback.kind === "success" ? (
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+              ) : brand === "gdrive" ? (
+                <GdriveAuthLoader
+                  variant="orbit"
+                  size={16}
+                  className="cg-text mt-0.5"
+                />
+              ) : (
+                <DirectoryReadLoader
+                  variant="ring"
+                  size={15}
+                  className="cg-text mt-0.5"
+                />
+              )}
+              <span className="break-words">{feedback.text}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setFeedback(null)}
+              className="cg-tap shrink-0 rounded-full p-0.5 opacity-70 hover:opacity-100"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* 当前网盘已挂载实时状态卡片（非 embedded 抽屉模式才单独展示，embedded 模式顶部已有统一总览） */}
+      {!embedded && activeMounted && (
                 <div className="cg-card-white rounded-2xl p-4 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex min-w-0 items-center gap-2">
@@ -1997,8 +2011,8 @@ export const DriveMountDrawer = memo(function DriveMountDrawer({
               {/* ==================== 6. 通用多网盘中心 ==================== */}
               {brand === "more" && (
                 <div className="space-y-4 text-xs">
-                  {/* A. 已挂载全网盘主页显示控制总表 */}
-                  {drives.length > 0 && (
+                  {/* A. 已挂载全网盘主页显示控制总表（仅非 embedded 抽屉模式显示，embedded 模式顶部已统一总览） */}
+                  {!embedded && drives.length > 0 && (
                     <div className="cg-card space-y-2.5 rounded-2xl p-3.5">
                       <div className="flex items-center justify-between">
                         <span className="cg-text font-semibold">
@@ -2084,19 +2098,19 @@ export const DriveMountDrawer = memo(function DriveMountDrawer({
                     <div className="space-y-2">
                       <div>
                         <label className="cg-text-muted text-[11px]">
-                          选择网盘类型
+                          选择驱动类型
                         </label>
-                        <select
+                        <CgSelect
                           value={selectedDriverName}
                           onChange={(e) => handleChangeDriverTemplate(e.target.value)}
-                          className="cg-well mt-1 w-full rounded-xl px-3 py-2 text-xs"
+                          wrapperClassName="mt-1"
                         >
                           {driverTemplates.map((tpl) => (
                             <option key={tpl.driver_name} value={tpl.driver_name}>
                               {tpl.label} ({tpl.driver_name})
                             </option>
                           ))}
-                        </select>
+                        </CgSelect>
                       </div>
 
                       <div className="grid grid-cols-2 gap-2">
@@ -2273,7 +2287,72 @@ export const DriveMountDrawer = memo(function DriveMountDrawer({
                   </div>
                 </div>
               )}
+    </div>
+  );
+
+  if (embedded) {
+    return open ? bodyContent : null;
+  }
+
+  return (
+    <AnimatePresence>
+      {open && (
+        <>
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.16 }}
+            onClick={onClose}
+            className="cg-overlay fixed inset-0 z-40"
+          />
+
+          <motion.aside
+            initial={{ x: "100%" }}
+            animate={{ x: 0 }}
+            exit={{ x: "100%" }}
+            transition={SPRING_DRAWER}
+            className="liquid-glass-elevated cg-gpu-layer cg-text fixed inset-x-2.5 top-2.5 bottom-2.5 z-50 flex flex-col overflow-hidden rounded-[26px] sm:inset-x-auto sm:top-3 sm:right-3 sm:bottom-3 sm:w-[460px]"
+          >
+            <div
+              aria-hidden="true"
+              className="liquid-refract-rim absolute inset-x-8 top-0 z-20 h-[1px]"
+            />
+
+            <div className="cg-divider shrink-0 border-b bg-[#FAFBFD] px-5 pt-4 pb-3.5">
+              <div className="mb-3 flex items-center justify-between">
+                <h2 className="cg-text text-[15.5px] font-bold tracking-tight">
+                  网盘管理
+                </h2>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="cg-btn-secondary flex h-8 w-8 items-center justify-center rounded-xl"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              {brandSelectorBlock}
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  window.requestAnimationFrame(() => {
+                    openSettingsModal("devices");
+                  });
+                }}
+                className="cg-tap cg-text-muted mt-2.5 flex w-full items-center justify-between rounded-xl border border-slate-900/[0.06] bg-white px-3 py-1.5 text-[11px] hover:border-slate-900/15 hover:text-[var(--cg-ink)]"
+              >
+                <span>
+                  {typeof window !== "undefined" && window.CloudGlassAndroid
+                    ? "管理本地文件或连接电脑？"
+                    : "管理本地磁盘或共享给手机？"}
+                </span>
+                <span className="cg-text font-semibold">设备设置 →</span>
+              </button>
             </div>
+
+            {bodyContent}
           </motion.aside>
         </>
       )}

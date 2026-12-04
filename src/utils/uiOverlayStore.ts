@@ -1,6 +1,8 @@
 import { useSyncExternalStore } from "react";
+import type { DrawerBrandTab } from "../components/Drives/DriveMountDrawer";
 
 export type SettingsSectionKey =
+  | "drives"
   | "appearance"
   | "transfer"
   | "network"
@@ -11,12 +13,14 @@ export interface OverlayStateSnapshot {
   rightDrawerOpen: boolean;
   settingsOpen: boolean;
   settingsInitialSection: SettingsSectionKey;
+  settingsDriveBrand: DrawerBrandTab;
 }
 
 let state: OverlayStateSnapshot = {
   rightDrawerOpen: false,
   settingsOpen: false,
-  settingsInitialSection: "appearance",
+  settingsInitialSection: "drives",
+  settingsDriveBrand: "aliyun",
 };
 
 const listeners = new Set<() => void>();
@@ -55,14 +59,25 @@ export function toggleRightDrawer(): void {
   emitChange();
 }
 
-export function openSettingsModal(section?: SettingsSectionKey): void {
+export function openSettingsModal(
+  section?: SettingsSectionKey,
+  driveBrand?: DrawerBrandTab
+): void {
   const nextSection =
     typeof section === "string" ? section : state.settingsInitialSection;
-  if (state.settingsOpen && state.settingsInitialSection === nextSection) return;
+  const nextBrand = driveBrand ?? state.settingsDriveBrand;
+  if (
+    state.settingsOpen &&
+    state.settingsInitialSection === nextSection &&
+    state.settingsDriveBrand === nextBrand
+  ) {
+    return;
+  }
   state = {
     ...state,
     settingsOpen: true,
     settingsInitialSection: nextSection,
+    settingsDriveBrand: nextBrand,
   };
   emitChange();
 }
@@ -77,7 +92,15 @@ export function useSettingsInitialSection(): SettingsSectionKey {
   return useSyncExternalStore(
     subscribe,
     () => state.settingsInitialSection,
-    () => "appearance"
+    () => "drives"
+  );
+}
+
+export function useSettingsDriveBrand(): DrawerBrandTab {
+  return useSyncExternalStore(
+    subscribe,
+    () => state.settingsDriveBrand,
+    () => "aliyun"
   );
 }
 

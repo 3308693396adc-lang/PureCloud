@@ -39,7 +39,7 @@ interface RightNavDrawerProps {
   gestureDisabled?: boolean;
   onSelectDriveTab: (tab: DriveTabFilter) => void;
   onPrefetchDir: (path: string) => void;
-  onOpenMountWizard: (brand?: DriveTabFilter) => void;
+  onOpenDriveSettings: () => void;
   onOpenSettings: () => void;
 }
 
@@ -81,7 +81,7 @@ export const RightNavDrawer = memo(function RightNavDrawer({
   gestureDisabled = false,
   onSelectDriveTab,
   onPrefetchDir,
-  onOpenMountWizard,
+  onOpenDriveSettings,
   onOpenSettings,
 }: RightNavDrawerProps) {
   const open = useRightDrawerOpen();
@@ -460,74 +460,90 @@ export const RightNavDrawer = memo(function RightNavDrawer({
             </button>
           </div>
 
-          {/* 2. 网盘 */}
+          {/* 2. 已挂载网盘 */}
           <div>
             <div className="mb-1.5 px-2">
               <span className="cg-text-subtle text-[10.5px] font-semibold tracking-wider">
                 网盘
               </span>
             </div>
-            <nav className="space-y-1">
-              {cloudTabs.map((tab) => {
-                const selected = activeTab === tab.key;
-                const kind = resolveTabDriveKind(tab, drives);
-                const matched = drives.find(
-                  (d) => d.kind === tab.key || d.mount_path === tab.rootPath
-                );
-                const isWorking = Boolean(
-                  matched && !matched.disabled && matched.status === "work"
-                );
-                const isGdriveStandby =
-                  tab.key === "gdrive" && !isWorking && hasConfiguredGdrive;
+            {cloudTabs.length === 0 ? (
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic("light");
+                  closeRightDrawer();
+                  window.requestAnimationFrame(() => {
+                    onOpenDriveSettings();
+                  });
+                }}
+                className="cg-tap cg-text-muted w-full rounded-2xl px-3.5 py-2.5 text-left text-xs hover:bg-slate-900/[0.04]"
+              >
+                暂未挂载网盘 · 前往设置添加
+              </button>
+            ) : (
+              <nav className="space-y-1">
+                {cloudTabs.map((tab) => {
+                  const selected = activeTab === tab.key;
+                  const kind = resolveTabDriveKind(tab, drives);
+                  const matched = drives.find(
+                    (d) => d.kind === tab.key || d.mount_path === tab.rootPath
+                  );
+                  const isWorking = Boolean(
+                    matched && !matched.disabled && matched.status === "work"
+                  );
+                  const isGdriveStandby =
+                    tab.key === "gdrive" && !isWorking && hasConfiguredGdrive;
 
-                return (
-                  <button
-                    key={tab.key}
-                    type="button"
-                    onTouchStart={() => {
-                      if (isWorking) onPrefetchDir(tab.rootPath);
-                    }}
-                    onPointerEnter={() => {
-                      if (isWorking) onPrefetchDir(tab.rootPath);
-                    }}
-                    onClick={() => handlePickTab(tab.key)}
-                    className={`cg-tap relative flex w-full items-center justify-between gap-2.5 rounded-2xl px-3.5 py-2.5 text-[13.5px] ${
-                      selected
-                        ? "cg-ink-tint cg-text font-semibold"
-                        : "cg-text-strong font-medium hover:bg-slate-900/[0.04]"
-                    }`}
-                  >
-                    {selected && (
-                      <span
-                        aria-hidden="true"
-                        style={{ backgroundColor: "var(--cg-ink)" }}
-                        className="absolute top-2.5 bottom-2.5 left-1.5 w-[3px] rounded-full"
-                      />
-                    )}
-                    <span className="flex min-w-0 items-center gap-2.5 pl-1">
-                      <DriveBrandIcon kind={kind} size={21} />
-                      <span className="truncate">{tab.label}</span>
-                    </span>
-                    <span
-                      title={
-                        isWorking
-                          ? "已连接"
-                          : isGdriveStandby
-                            ? "待连 VPN"
-                            : "未连接"
-                      }
-                      className={`h-2 w-2 shrink-0 rounded-full ${
-                        isWorking
-                          ? "bg-emerald-500"
-                          : isGdriveStandby
-                            ? "bg-amber-400"
-                            : "bg-slate-300"
+                  return (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      onTouchStart={() => {
+                        if (isWorking) onPrefetchDir(tab.rootPath);
+                      }}
+                      onPointerEnter={() => {
+                        if (isWorking) onPrefetchDir(tab.rootPath);
+                      }}
+                      onClick={() => handlePickTab(tab.key)}
+                      className={`cg-tap relative flex w-full items-center justify-between gap-2.5 rounded-2xl px-3.5 py-2.5 text-[13.5px] ${
+                        selected
+                          ? "cg-ink-tint cg-text font-semibold"
+                          : "cg-text-strong font-medium hover:bg-slate-900/[0.04]"
                       }`}
-                    />
-                  </button>
-                );
-              })}
-            </nav>
+                    >
+                      {selected && (
+                        <span
+                          aria-hidden="true"
+                          style={{ backgroundColor: "var(--cg-ink)" }}
+                          className="absolute top-2.5 bottom-2.5 left-1.5 w-[3px] rounded-full"
+                        />
+                      )}
+                      <span className="flex min-w-0 items-center gap-2.5 pl-1">
+                        <DriveBrandIcon kind={kind} size={21} />
+                        <span className="truncate">{tab.label}</span>
+                      </span>
+                      <span
+                        title={
+                          isWorking
+                            ? "已连接"
+                            : isGdriveStandby
+                              ? "待连 VPN"
+                              : matched?.status_message || "需检查连接"
+                        }
+                        className={`h-2 w-2 shrink-0 rounded-full ${
+                          isWorking
+                            ? "bg-emerald-500"
+                            : isGdriveStandby
+                              ? "bg-amber-400"
+                              : "bg-rose-400"
+                        }`}
+                      />
+                    </button>
+                  );
+                })}
+              </nav>
+            )}
           </div>
 
           {/* 3. 设备 */}
@@ -629,22 +645,8 @@ export const RightNavDrawer = memo(function RightNavDrawer({
           </div>
         </div>
 
-        {/* 底部固定操作区 */}
-        <div className="cg-divider grid shrink-0 grid-cols-2 gap-2 border-t bg-[#F3F7FE]/90 p-3">
-          <button
-            type="button"
-            onClick={() => {
-              triggerHaptic("light");
-              closeRightDrawer();
-              window.requestAnimationFrame(() => {
-                onOpenMountWizard(activeTab === "all" ? "aliyun" : activeTab);
-              });
-            }}
-            className="cg-btn-secondary inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-semibold"
-          >
-            <HardDrive className="h-3.5 w-3.5" />
-            <span>网盘管理</span>
-          </button>
+        {/* 底部固定操作区（极简单一设置入口，网盘挂载与管理统一在设置内完成） */}
+        <div className="cg-divider shrink-0 border-t bg-[#F3F7FE]/90 p-3">
           <button
             type="button"
             onClick={() => {
@@ -654,7 +656,7 @@ export const RightNavDrawer = memo(function RightNavDrawer({
                 onOpenSettings();
               });
             }}
-            className="cg-btn-primary inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-semibold"
+            className="cg-btn-primary inline-flex w-full items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-semibold"
           >
             <Settings2 className="h-3.5 w-3.5" />
             <span>设置</span>

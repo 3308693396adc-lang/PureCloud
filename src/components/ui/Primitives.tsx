@@ -1,5 +1,6 @@
-import type { ReactNode } from "react";
+import type { ReactNode, SelectHTMLAttributes } from "react";
 import { motion } from "framer-motion";
+import { ChevronDown } from "lucide-react";
 import {
   DRIVE_META,
   isCoreDriveBrand,
@@ -50,6 +51,30 @@ export function CgSwitch({
         className="h-[20px] w-[20px] rounded-full bg-white shadow-[0_1px_3px_rgba(15,23,42,0.22),inset_0_1px_0_#FFF]"
       />
     </span>
+  );
+}
+
+/**
+ * Pure 风格统一收纳下拉选择器（原生 <select> 内核，桌面/移动端零卡顿、零 backdrop-filter）
+ */
+export function CgSelect({
+  className = "",
+  wrapperClassName = "",
+  children,
+  ...rest
+}: SelectHTMLAttributes<HTMLSelectElement> & {
+  wrapperClassName?: string;
+}) {
+  return (
+    <div className={`relative ${wrapperClassName}`}>
+      <select
+        {...rest}
+        className={`cg-well cg-text w-full appearance-none rounded-xl bg-white py-2 pr-8 pl-3 text-xs font-medium outline-none focus:border-[var(--cg-ink)] disabled:opacity-50 ${className}`}
+      >
+        {children}
+      </select>
+      <ChevronDown className="cg-text-muted pointer-events-none absolute top-1/2 right-2.5 h-3.5 w-3.5 -translate-y-1/2" />
+    </div>
   );
 }
 

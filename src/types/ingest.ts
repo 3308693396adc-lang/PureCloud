@@ -53,6 +53,7 @@ export interface UpdateBridgeConfigInput {
   notes_root?: string;
   media_root?: string;
   regenerate_token?: boolean;
+  create_sync_dir?: boolean;
 }
 
 export type IngestLinkKind =

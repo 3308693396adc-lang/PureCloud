@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "app": "PureCloud",
-  "last_allocated": 1000002,
-  "last_windows_build": 3,
+  "last_allocated": 1000004,
+  "last_windows_build": 5,
   "builds": [
     {
       "version": "1.0.0",
@@ -26,6 +26,22 @@
       "status": "reserved_candidate",
       "note": "purecloud_release",
       "utc": "2026-12-04T04:11:06.570805+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 1000003,
+      "windows_build": 4,
+      "status": "reserved_candidate",
+      "note": "manual_sync_dir_and_pure_settings_menu",
+      "utc": "2026-12-04T05:22:51.879226+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 1000004,
+      "windows_build": 5,
+      "status": "reserved_candidate",
+      "note": "v1.0.0_open_source_release",
+      "utc": "2026-12-04T12:27:53.209361+00:00"
     }
   ]
 }

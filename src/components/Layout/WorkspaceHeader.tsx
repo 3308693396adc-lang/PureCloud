@@ -94,7 +94,6 @@ interface WorkspaceHeaderProps {
   onCloseMobileSearch: () => void;
   onOpenIngest: () => void;
   onOpenSync: () => void;
-  onOpenMountWizard: (brand?: DriveTabFilter) => void;
   onOpenSettings: () => void;
   onOpenRightDrawer: () => void;
   desktopSidebarCollapsed?: boolean;
