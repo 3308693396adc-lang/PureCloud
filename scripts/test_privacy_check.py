@@ -89,6 +89,18 @@ class PrivacyTests(unittest.TestCase):
         self.assertIn("personal email", audit.check(name, body + b"extra"))
         self.assertIn("private identifier", audit.check(name, body, ["PureCloud"]))
 
+    def test_feedback_email_is_scoped_to_one_source_readme_line(self):
+        name = "README.md"
+        body = (audit.ROOT / name).read_bytes()
+        line, = [s for s in body.splitlines() if s.startswith("**反馈邮箱**".encode())]
+        self.assertFalse(audit.check(name, body, source_file=True))
+        self.assertIn("personal email", audit.check(name, line))
+        self.assertIn("personal email", audit.check("docs/" + name, line, source_file=True))
+        for extra in (b"\n" + line, b"\nother" + b"@qq.com", b" extra"):
+            self.assertIn("personal email", audit.check(name, line + extra, source_file=True))
+        self.assertIn("private identifier", audit.check(name, line, ["@qq.com"], source_file=True))
+        self.assertIn("access token", audit.check(name, line + b"\nghp_" + b"x" * 35, source_file=True))
+
     def test_forbidden_names_and_addresses(self):
         for name in ("local.properties", "dev.jks", ".env", "cache/baidu_auth.json",
                      "video_cookies.txt", "backup/data.db.presync", "cloudglass_config.json.tmp",

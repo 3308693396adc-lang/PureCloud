@@ -33,7 +33,7 @@ SIGNALS = {
 LIMIT = 256 * 1024 * 1024
 
 
-def check(name, data, private=(), *, public_repo=None):
+def check(name, data, private=(), *, public_repo=None, source_file=False):
     hits = []
     if FORBIDDEN.search(name):
         hits.append("forbidden path")
@@ -41,12 +41,20 @@ def check(name, data, private=(), *, public_repo=None):
     # third-party author addresses. Always check private identifiers below.
     reviewed = (name == "LICENSES/THIRD-PARTY.txt" and
                 hashlib.sha256(data).hexdigest() == "e6b21e288dc6e537e5bb1715573ed41e5292211bc175541e355b5f8290b6733a")
+    # Approve one exact public contact line in the root source README only.
+    # Package entries and explicit private identifiers never use this exception.
+    email_data = data
+    if source_file and name == "README.md":
+        for line in re.finditer(rb"(?m)^[^\r\n]+", data):
+            if hashlib.sha256(line.group()).hexdigest() == "8633ae0e4f7ffb331a6f2677e7f49961d5f1d4adec88032206aeae10f57fb49e":
+                email_data = data[:line.start()] + data[line.end():]
+                break
     for label, pattern in SIGNALS.items():
         if reviewed and label == "personal email":
             continue
-        if re.search(pattern, data):
+        if re.search(pattern, email_data if label == "personal email" else data):
             hits.append(label)
-    # Keep every credential/PII detector above on the complete, unmodified payload.
+    # Keep explicit identity checks independent of the email exceptions.
     # Only the approved, literal update target may share an identifier with a private rule.
     scoped = data
     if public_repo and name in {"PureCloud.exe", "lib/arm64-v8a/libcloudglass_lib.so"}:
@@ -100,7 +108,7 @@ def source(index, private):
                 if path.is_symlink() or not path.resolve().is_relative_to(ROOT) or path.stat().st_size > LIMIT:
                     raise ValueError("unsupported source file")
                 data = path.read_bytes()
-            if reasons := check(name, data, private):
+            if reasons := check(name, data, private, source_file=True):
                 hits.append((i, reasons))
     finally:
         if index:

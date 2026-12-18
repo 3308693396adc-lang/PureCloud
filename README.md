@@ -43,7 +43,7 @@ PureCloud 是一个由个人主导的项目。最初的目标很简单，在电�
 
 ## 开发与发布
 
-[构建与隐私验收](BUILD.md)介绍如何构建和测试。提交问题时，请勿附上账号、令牌、未经脱敏的日志或个人文件。第三方组件及其分发条件见[第三方许可说明](THIRD_PARTY_NOTICES.md)。
+[构建与隐私验收](BUILD.md)介绍如何构建和测试。第三方组件及其分发条件见[第三方许可说明](THIRD_PARTY_NOTICES.md)。
 
 ## 版权与许可
 
@@ -59,3 +59,22 @@ PureCloud 原创部分采用 [GNU Affero General Public License 第 3 版](LICEN
 PureCloud is free software under the [GNU Affero General Public License, version 3 only](LICENSE) (SPDX `AGPL-3.0-only`). You may use, modify and redistribute it, including commercially, subject to its terms. Sections 6 and 13 cover corresponding source and remote network interaction. This software is provided without warranty to the extent allowed by law. Third-party materials remain under their respective licenses.
 
 Google Drive 是 Google LLC 的商标。网盘名称和标志用于识别接入的服务，不表示厂商赞助或认可 PureCloud。
+
+## 问题反馈与建议
+
+遇到问题或有新功能建议，欢迎到 [GitHub Issues](https://github.com/3308693396adc-lang/PureCloud/issues) 搜索已有讨论或提交新问题。也可以直接给我写邮件。涉及安全漏洞或隐私的问题，请优先通过邮件私下联系。
+
+**反馈邮箱**　<3266045293@qq.com>
+
+报告故障时，请写明 PureCloud 版本、设备和系统版本、复现步骤，以及你预期和实际看到的结果。发截图、录屏或日志前，请遮住账号、文件名和私人路径。请勿发送密码、Cookie、访问令牌、配对码或完整数据目录。
+
+## 开源致谢
+
+从在电脑上整理网盘文件，到在手机上看视频、读文档，PureCloud 的许多功能都离不开开源社区的工作。感谢以下项目的作者、维护者和贡献者。
+
+- [OpenList](https://github.com/OpenListTeam/OpenList) 让 PureCloud 能在同一个界面里管理不同网盘的文件。[Tailscale](https://github.com/tailscale/tailscale) 帮助电脑和手机跨网络连接。
+- [AndroidX Media3](https://github.com/androidx/media)、[Jellyfin 的 Media3 FFmpeg 解码器](https://github.com/jellyfin/jellyfin-androidx-media) 和 [FFmpeg](https://ffmpeg.org/) 为 View 的播放和解码提供支持。[PDF.js](https://github.com/mozilla/pdf.js) 让 Read 能呈现 PDF 文档。
+- [yt-dlp](https://github.com/yt-dlp/yt-dlp) 和 [yt-dlp EJS](https://github.com/yt-dlp/ejs) 为部分在线媒体的解析与保存提供支持。
+- [Tauri](https://github.com/tauri-apps/tauri)、[React](https://github.com/react/react) 和 [Lucide](https://github.com/lucide-icons/lucide) 为 Windows 和 Android 两端提供应用框架、界面组件和图标。
+
+也感谢所有参与测试、报告问题和分享使用建议的朋友。更多项目及其许可信息见[第三方许可说明](THIRD_PARTY_NOTICES.md)和[随包版权声明](LICENSES/THIRD-PARTY.txt)。
