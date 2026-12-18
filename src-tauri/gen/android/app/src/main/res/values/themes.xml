@@ -1,0 +1,11 @@
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <!-- PureCloud 统一启动底幕主题：对齐首屏底色并禁用系统强行暗化，避免冷启动黑闪 -->
+    <style name="Theme.cloudglass" parent="Theme.Material3.Light.NoActionBar">
+        <item name="android:windowBackground">#EBECEE</item>
+        <item name="android:colorBackground">#EBECEE</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:forceDarkAllowed" tools:targetApi="q">false</item>
+    </style>
+</resources>

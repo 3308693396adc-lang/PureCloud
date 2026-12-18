@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content"
+    />
+    <meta name="theme-color" content="#EBECEE" />
+    <title>PureCloud</title>
+    <script>
+      (function () {
+        try {
+          var mode = window.localStorage.getItem("cg_theme_mode");
+          if (mode !== "dark" && mode !== "light") {
+            mode =
+              window.matchMedia &&
+              window.matchMedia("(prefers-color-scheme: dark)").matches
+                ? "dark"
+                : "light";
+          }
+          var bg = mode === "dark" ? "#121214" : "#EBECEE";
+          var doc = document.documentElement;
+          doc.setAttribute("data-theme", mode);
+          doc.style.colorScheme = mode;
+          doc.style.backgroundColor = bg;
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute("content", bg);
+        } catch (_) {}
+      })();
+    </script>
+  </head>
+  <body class="cg-canvas-bg cg-text antialiased overflow-hidden">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

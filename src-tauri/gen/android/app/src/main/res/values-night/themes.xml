@@ -1,0 +1,11 @@
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <!-- 系统深色模式时直接提供柔和深墨底幕并禁用强行反色，避免 WebView 就绪前出现刺眼闪白或闪黑 -->
+    <style name="Theme.cloudglass" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="android:windowBackground">#121214</item>
+        <item name="android:colorBackground">#121214</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:forceDarkAllowed" tools:targetApi="q">false</item>
+    </style>
+</resources>

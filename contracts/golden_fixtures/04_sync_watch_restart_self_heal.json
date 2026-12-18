@@ -1,0 +1,28 @@
+{
+  "fixture_id": "04_sync_watch_restart_self_heal",
+  "description": "PureCloud GET /v1/sync/watch 正常递增唤醒与重启低修订号立即自愈契约样本",
+  "cases": [
+    {
+      "name": "normal_increment_wakeup",
+      "app": "pureview",
+      "since_rev": 10,
+      "server_current_rev": 11,
+      "expected_response": {
+        "ok": true,
+        "changed": true,
+        "revision": 11
+      }
+    },
+    {
+      "name": "server_restart_since_rev_higher_self_heals",
+      "app": "pureread",
+      "since_rev": 99,
+      "server_current_rev": 5,
+      "expected_response": {
+        "ok": true,
+        "changed": true,
+        "revision": 5
+      }
+    }
+  ]
+}

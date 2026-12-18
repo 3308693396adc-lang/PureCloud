@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0a192f" />
+      <stop offset="45%" stop-color="#0f3460" />
+      <stop offset="100%" stop-color="#1b1464" />
+    </linearGradient>
+    <radialGradient id="orb1" cx="28%" cy="25%" r="55%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.85" />
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="orb2" cx="75%" cy="75%" r="55%">
+      <stop offset="0%" stop-color="#c084fc" stop-opacity="0.8" />
+      <stop offset="100%" stop-color="#c084fc" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="glassCloud" x1="20%" y1="15%" x2="80%" y2="85%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.92" />
+      <stop offset="55%" stop-color="#e0f2fe" stop-opacity="0.68" />
+      <stop offset="100%" stop-color="#bae6fd" stop-opacity="0.42" />
+    </linearGradient>
+    <linearGradient id="rim" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.95" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.2" />
+    </linearGradient>
+  </defs>
+  <rect x="48" y="48" width="928" height="928" rx="224" fill="url(#bg)" />
+  <rect x="48" y="48" width="928" height="928" rx="224" fill="url(#orb1)" />
+  <rect x="48" y="48" width="928" height="928" rx="224" fill="url(#orb2)" />
+  <rect x="52" y="52" width="920" height="920" rx="220" fill="none" stroke="url(#rim)" stroke-width="8" opacity="0.55" />
+  <path d="M332 692h384c90.5 0 164-73.5 164-164 0-82.8-61.4-151.3-141.2-162.3C713.6 259.6 618.8 180 505 180c-125.6 0-229.1 95.8-240.1 218.5C195.8 415.7 144 478.2 144 552c0 77.3 62.7 140 140 140h48z"
+        fill="url(#glassCloud)" stroke="url(#rim)" stroke-width="10" />
+  <ellipse cx="445" cy="340" rx="145" ry="52" fill="#ffffff" opacity="0.32" transform="rotate(-14 445 340)" />
+</svg>

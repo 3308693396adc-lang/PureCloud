@@ -1,0 +1,1211 @@
+@import "tailwindcss";
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+:root {
+  --cg-canvas-top: #E2E4E7;
+  --cg-canvas: #EBECEE;
+  --cg-canvas-deep: #E2E4E7;
+  --cg-canvas-bottom: #F2F3F4;
+  --cg-canvas-gradient: linear-gradient(135deg, #E2E4E7 0%, #EBECEE 50%, #F2F3F4 100%);
+  --cg-aurora-a-rgb: 199 203 209;
+  --cg-aurora-b-rgb: 211 212 217;
+  --cg-aurora-c-rgb: 208 212 216;
+  --cg-aurora-a-bg: radial-gradient(66% 54% at 12% 8%, rgba(199, 203, 209, 0.38) 0%, rgba(199, 203, 209, 0.14) 45%, rgba(226, 228, 231, 0) 78%);
+  --cg-aurora-b-bg: radial-gradient(62% 50% at 88% 12%, rgba(211, 212, 217, 0.30) 0%, rgba(211, 212, 217, 0.11) 45%, rgba(235, 236, 238, 0) 78%);
+  --cg-aurora-c-bg: radial-gradient(74% 56% at 52% 88%, rgba(208, 212, 216, 0.30) 0%, rgba(208, 212, 216, 0.10) 45%, rgba(242, 243, 244, 0) 78%);
+  --cg-text-primary: #182032;
+  --cg-text-secondary: #606876;
+  --cg-text-muted: #8A92A0;
+  --cg-ink: #182032;
+  --cg-ink-rgb: 24 32 50;
+  --cg-on-ink: #FFFFFF;
+  --cg-accent: #141923;
+  --cg-accent-rgb: 20 25 35;
+  --cg-accent-text: #141923;
+  --cg-accent-text-rgb: 20 25 35;
+  --cg-on-accent: #FFFFFF;
+  --cg-border-rgb: 118 126 140;
+  --cg-refract-rgb: 193 197 205;
+  --cg-shadow-rgb: 64 72 86;
+  --cg-border: rgba(118, 126, 140, 0.16);
+  --cg-border-strong: rgba(118, 126, 140, 0.26);
+  --cg-refract-bottom: rgba(193, 197, 205, 0.48);
+  --cg-specular-top: rgba(255, 255, 255, 0.96);
+  --cg-refract-rim: linear-gradient(90deg, rgba(255, 255, 255, 0) 0%, rgba(255, 255, 255, 0.88) 50%, rgba(255, 255, 255, 0) 100%);
+  --cg-shadow-card:
+    0 12px 28px -4px rgba(64, 72, 86, 0.16),
+    0 4px 10px -2px rgba(64, 72, 86, 0.09);
+  --cg-shadow-pill:
+    0 6px 16px -2px rgba(64, 72, 86, 0.16),
+    0 2px 5px rgba(64, 72, 86, 0.09);
+  --cg-shadow-elevated:
+    0 24px 60px -12px rgba(64, 72, 86, 0.24),
+    0 8px 20px -4px rgba(64, 72, 86, 0.14);
+  --cg-shadow-slot-thumb: 0 3px 10px rgba(64, 72, 86, 0.18);
+  --cg-surface-pill-white: linear-gradient(180deg, #FFFFFF 0%, #FAFAFB 100%);
+  --cg-surface-panel: linear-gradient(
+    180deg,
+    rgba(252, 252, 253, 0.91) 0%,
+    rgba(247, 248, 249, 0.84) 100%
+  );
+  --cg-surface-card: linear-gradient(
+    180deg,
+    rgba(253, 254, 254, 0.94) 0%,
+    rgba(250, 250, 251, 0.88) 100%
+  );
+  --cg-surface-card-solid: #FDFEFE;
+  --cg-surface-elevated: linear-gradient(
+    180deg,
+    rgba(254, 254, 254, 0.985) 0%,
+    rgba(251, 251, 252, 0.965) 100%
+  );
+  --cg-surface-stage: linear-gradient(
+    180deg,
+    rgba(252, 252, 253, 0.66) 0%,
+    rgba(247, 248, 249, 0.54) 100%
+  );
+  --cg-surface-drawer: linear-gradient(
+    180deg,
+    rgba(254, 254, 254, 0.988) 0%,
+    rgba(251, 251, 252, 0.972) 100%
+  );
+  --cg-panel-sidebar: linear-gradient(180deg, rgba(250, 250, 251, 0.90) 0%, rgba(245, 245, 246, 0.84) 100%);
+  --cg-panel-header: linear-gradient(180deg, rgba(254, 254, 254, 0.94) 0%, rgba(250, 250, 251, 0.86) 100%);
+  --cg-panel-body: linear-gradient(180deg, rgba(254, 254, 254, 0.92) 0%, rgba(250, 250, 251, 0.88) 100%);
+  --cg-surface-subtle: rgba(245, 245, 246, 0.72);
+  --cg-list-header: rgba(245, 245, 246, 0.70);
+  --cg-surface-slot-track: rgba(253, 254, 254, 0.42);
+  --cg-surface-slot-track-tint: rgba(238, 239, 242, 0.52);
+  --cg-surface-slot-thumb: rgba(255, 255, 255, 0.98);
+  --cg-well-bg: rgba(245, 245, 246, 0.82);
+  --cg-well-focus-bg: rgba(255, 255, 255, 0.97);
+  --cg-video-flat-bg: rgba(253, 254, 254, 0.74);
+  --cg-video-flat-hover-bg: rgba(253, 254, 254, 0.94);
+  --cg-icon-tray-bg: #F5F5F6;
+  --cg-selected-fill: linear-gradient(180deg, rgba(253, 254, 254, 0.96) 0%, rgba(246, 247, 248, 0.92) 100%);
+  --cg-selected-border: rgba(20, 25, 35, 0.18);
+  --cg-hover-fill: rgba(20, 25, 35, 0.06);
+  --cg-press-fill: rgba(20, 25, 35, 0.11);
+  --cg-switch-off-bg: rgba(118, 126, 140, 0.28);
+  --cg-scrollbar-thumb: rgba(64, 72, 86, 0.24);
+  --cg-scrollbar-thumb-hover: rgba(64, 72, 86, 0.40);
+  --cg-overlay-bg: rgba(64, 72, 86, 0.28);
+}
+
+:root[data-theme="dark"] {
+  --cg-canvas-top: #0B0C0D;
+  --cg-canvas: #111214;
+  --cg-canvas-deep: #0B0C0D;
+  --cg-canvas-bottom: #17191A;
+  --cg-canvas-gradient: linear-gradient(135deg, #0B0C0D 0%, #111214 50%, #17191A 100%);
+  --cg-aurora-a-rgb: 66 70 76;
+  --cg-aurora-b-rgb: 58 59 65;
+  --cg-aurora-c-rgb: 55 59 62;
+  --cg-aurora-a-bg: radial-gradient(66% 54% at 12% 8%, rgba(66, 70, 76, 0.18) 0%, rgba(66, 70, 76, 0.07) 45%, rgba(11, 12, 13, 0) 78%);
+  --cg-aurora-b-bg: radial-gradient(62% 50% at 88% 12%, rgba(58, 59, 65, 0.14) 0%, rgba(58, 59, 65, 0.05) 45%, rgba(17, 18, 20, 0) 78%);
+  --cg-aurora-c-bg: radial-gradient(74% 56% at 52% 88%, rgba(55, 59, 62, 0.13) 0%, rgba(55, 59, 62, 0.05) 45%, rgba(23, 25, 26, 0) 78%);
+  --cg-text-primary: #F1F5FF;
+  --cg-text-secondary: #9CA3AF;
+  --cg-text-muted: #6B7280;
+  --cg-ink: #F1F5FF;
+  --cg-ink-rgb: 241 245 255;
+  --cg-on-ink: #0B101B;
+  --cg-accent: #F1F5FF;
+  --cg-accent-rgb: 241 245 255;
+  --cg-accent-text: #F1F5FF;
+  --cg-accent-text-rgb: 241 245 255;
+  --cg-on-accent: #0B101B;
+  --cg-border-rgb: 216 222 232;
+  --cg-refract-rgb: 184 192 206;
+  --cg-shadow-rgb: 0 0 0;
+  --cg-border: rgba(216, 222, 232, 0.10);
+  --cg-border-strong: rgba(216, 222, 232, 0.18);
+  --cg-refract-bottom: rgba(184, 192, 206, 0.14);
+  --cg-specular-top: rgba(255, 255, 255, 0.16);
+  --cg-refract-rim: linear-gradient(90deg, rgba(255, 255, 255, 0) 0%, rgba(184, 192, 206, 0.34) 50%, rgba(255, 255, 255, 0) 100%);
+  --cg-shadow-card:
+    0 14px 34px -4px rgba(0, 0, 0, 0.50),
+    0 4px 12px rgba(66, 70, 76, 0.14);
+  --cg-shadow-pill:
+    0 8px 18px -2px rgba(0, 0, 0, 0.45),
+    0 2px 6px rgba(5, 10, 20, 0.30);
+  --cg-shadow-elevated:
+    0 26px 64px -12px rgba(0, 0, 0, 0.64),
+    0 8px 22px -4px rgba(66, 70, 76, 0.12);
+  --cg-shadow-slot-thumb: 0 3px 10px rgba(0, 0, 0, 0.38);
+  --cg-surface-pill-white: linear-gradient(180deg, #2C2E34 0%, #191B20 100%);
+  --cg-surface-panel: linear-gradient(
+    180deg,
+    rgba(26, 28, 34, 0.84) 0%,
+    rgba(14, 16, 20, 0.78) 100%
+  );
+  --cg-surface-card: linear-gradient(
+    180deg,
+    rgba(32, 34, 40, 0.86) 0%,
+    rgba(16, 18, 23, 0.80) 100%
+  );
+  --cg-surface-card-solid: #202228;
+  --cg-surface-elevated: linear-gradient(
+    180deg,
+    rgba(24, 26, 32, 0.98) 0%,
+    rgba(13, 15, 19, 0.96) 100%
+  );
+  --cg-surface-stage: linear-gradient(
+    180deg,
+    rgba(26, 28, 34, 0.82) 0%,
+    rgba(14, 16, 20, 0.76) 100%
+  );
+  --cg-surface-drawer: linear-gradient(
+    180deg,
+    rgba(24, 26, 32, 0.985) 0%,
+    rgba(13, 15, 19, 0.975) 100%
+  );
+  --cg-panel-sidebar: linear-gradient(180deg, rgba(24, 26, 32, 0.94) 0%, rgba(17, 18, 20, 0.92) 100%);
+  --cg-panel-header: linear-gradient(180deg, rgba(32, 34, 40, 0.92) 0%, rgba(24, 26, 32, 0.90) 100%);
+  --cg-panel-body: linear-gradient(180deg, rgba(24, 26, 32, 0.95) 0%, rgba(13, 15, 19, 0.95) 100%);
+  --cg-surface-subtle: rgba(32, 34, 40, 0.72);
+  --cg-list-header: rgba(24, 26, 32, 0.76);
+  --cg-surface-slot-track: rgba(12, 14, 19, 0.64);
+  --cg-surface-slot-track-tint: rgba(12, 14, 19, 0.72);
+  --cg-surface-slot-thumb: rgba(44, 48, 56, 0.94);
+  --cg-well-bg: rgba(12, 14, 19, 0.74);
+  --cg-well-focus-bg: rgba(32, 34, 40, 0.94);
+  --cg-video-flat-bg: rgba(32, 34, 40, 0.68);
+  --cg-video-flat-hover-bg: rgba(44, 46, 52, 0.86);
+  --cg-icon-tray-bg: #191B20;
+  --cg-selected-fill: linear-gradient(180deg, rgba(34, 37, 45, 0.94) 0%, rgba(16, 18, 23, 0.88) 100%);
+  --cg-selected-border: rgba(241, 245, 255, 0.24);
+  --cg-hover-fill: rgba(241, 245, 255, 0.10);
+  --cg-press-fill: rgba(241, 245, 255, 0.16);
+  --cg-switch-off-bg: rgba(216, 222, 232, 0.22);
+  --cg-scrollbar-thumb: rgba(216, 222, 232, 0.24);
+  --cg-scrollbar-thumb-hover: rgba(216, 222, 232, 0.42);
+  --cg-overlay-bg: rgba(11, 12, 13, 0.62);
+}
+
+@layer base {
+  * {
+    box-sizing: border-box;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button,
+  a,
+  label,
+  select,
+  summary,
+  [role="button"] {
+    touch-action: manipulation;
+    cursor: pointer;
+  }
+
+  button:disabled {
+    cursor: not-allowed;
+  }
+
+  input,
+  textarea,
+  pre,
+  code {
+    user-select: text;
+    touch-action: manipulation;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: var(--cg-canvas);
+    color: var(--cg-text-primary);
+    font-family:
+      "Inter", "SF Pro Display", "SF Pro Text", -apple-system, BlinkMacSystemFont,
+      "PingFang SC", "HarmonyOS Sans SC", "Segoe UI Variable Text",
+      "Microsoft YaHei UI", sans-serif;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11", "ss01";
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+}
+
+/* ============================================================================
+   PureCloud 水滴微晶光学设计系统 (v5 · Unified Pure Series Theme & Appearance)
+   - 遵循 docs/PURE_SERIES_THEME_AND_APPEARANCE_SPEC.md：
+     底幕、三层极光、卡片/面板/凹槽微染、折射描边、图标底托与强调色全链路随主题色流转
+   - 性能铁律：严格零高斯模糊滤镜，纯光学多层渐变 + 弯月顶棱高光 + 主题折射润边
+   - 分寸感：全套零硬灰黑描边，外凸内平，柔和主题漫射阴影
+   ============================================================================ */
+
+.cg-canvas-bg {
+  background: var(--cg-canvas-gradient);
+}
+
+/* 主题切换瞬态：冻结全树颜色/背景/边框/多层阴影过渡，彻底根除切深色时上百节点同步重绘风暴，
+   仅允许显式标记 data-keep-theme-motion="true" 的滑块保留 GPU transform/opacity 丝滑位移 */
+:root[data-theme-switching="true"] *,
+:root[data-theme-switching="true"] *::before,
+:root[data-theme-switching="true"] *::after {
+  transition-property: none !important;
+}
+
+:root[data-theme-switching="true"] [data-keep-theme-motion="true"] {
+  transition-property: transform, opacity !important;
+}
+
+.cg-bg-base {
+  background-color: var(--cg-surface-card-solid);
+}
+
+.cg-rail-bg {
+  background-color: transparent;
+}
+
+/* 移动端通透承接极光/黑曜底幕；桌面端呈现水滴微晶悬浮大舞台 */
+.cg-floating-stage {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+
+@media (min-width: 1024px) {
+  .cg-floating-stage {
+    background: var(--cg-surface-stage);
+    box-shadow:
+      inset 0 1.5px 0 var(--cg-specular-top),
+      inset 0 -1px 0 var(--cg-refract-bottom),
+      var(--cg-shadow-card);
+  }
+}
+
+/* 等宽对齐数字 */
+.cg-num {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 语义文字层级（严格对齐 UI_TOKENS.md §2.4） */
+.cg-text {
+  color: var(--cg-text-primary);
+}
+
+.cg-text-strong {
+  color: var(--cg-text-primary);
+  opacity: 0.88;
+}
+
+.cg-text-muted {
+  color: var(--cg-text-secondary);
+}
+
+.cg-text-subtle {
+  color: var(--cg-text-muted);
+}
+
+.cg-accent-text {
+  color: var(--cg-accent-text);
+}
+
+.cg-icon-tray {
+  background-color: var(--cg-icon-tray-bg);
+  color: var(--cg-accent-text);
+  box-shadow:
+    inset 0 1px 0 var(--cg-specular-top),
+    inset 0 0 0 1px var(--cg-border);
+}
+
+.cg-nav-active {
+  background: var(--cg-selected-fill);
+  color: var(--cg-text-primary);
+  box-shadow:
+    inset 0 1.5px 0 var(--cg-specular-top),
+    inset 0 0 0 1px var(--cg-selected-border),
+    var(--cg-shadow-pill);
+}
+
+.cg-divider {
+  border-color: var(--cg-border);
+}
+
+.cg-ink-badge {
+  background: linear-gradient(
+    180deg,
+    rgb(var(--cg-accent-rgb) / 0.94) 0%,
+    var(--cg-accent) 100%
+  );
+  color: var(--cg-on-accent);
+  box-shadow:
+    0 2px 6px -1px rgb(var(--cg-accent-rgb) / 0.25),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+
+:root[data-theme="dark"] .cg-ink-badge {
+  box-shadow:
+    0 2px 8px -1px rgba(0, 0, 0, 0.4),
+    inset 0 1px 0 rgba(255, 255, 255, 0.24);
+}
+
+.cg-ink-tint {
+  background-color: var(--cg-icon-tray-bg);
+  color: var(--cg-accent-text);
+}
+
+.cg-ink-tint-strong {
+  background-color: rgb(var(--cg-accent-rgb) / 0.18);
+  color: var(--cg-accent-text);
+}
+
+.cg-ink-tint-subtle {
+  background-color: rgb(var(--cg-accent-rgb) / 0.08);
+}
+
+/* 状态胶囊：随主题强调色与深浅色自适应 */
+.cg-status-badge {
+  background: linear-gradient(
+    180deg,
+    rgb(var(--cg-accent-rgb) / 0.92) 0%,
+    var(--cg-accent) 100%
+  );
+  color: var(--cg-on-accent);
+  box-shadow:
+    0 2px 6px rgb(var(--cg-accent-rgb) / 0.24),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+
+/* 模态框/抽屉光学暗调遮罩 */
+.cg-overlay {
+  background-color: var(--cg-overlay-bg);
+}
+
+.cg-overlay-drawer {
+  background-color: var(--cg-overlay-bg);
+}
+
+/* 120Hz 零延迟干脆触控反馈（仅驱动 transform / opacity） */
+.cg-tap {
+  transform: translate3d(0, 0, 0);
+  transition:
+    transform 170ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 90ms linear,
+    background-color 110ms ease;
+}
+
+.cg-tap:active:not(:disabled) {
+  transform: translate3d(0, 0, 0) scale(0.968);
+  transition-duration: 60ms;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cg-gpu-layer {
+  transform: translate3d(0, 0, 0);
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+/* 1. 高纯度水滴凸透镜表面（高亮选态、延迟卡、白玉水滴胶囊） */
+.liquid-glass {
+  background: var(--cg-surface-card);
+  border: 0;
+  box-shadow:
+    inset 0 1.5px 0 var(--cg-specular-top),
+    inset 0 -1px 0 var(--cg-refract-bottom),
+    var(--cg-shadow-pill);
+}
+
+/* 2. CNC 微内凹冰槽（分段切换器底槽，严禁外部阴影） */
+.liquid-pill-track {
+  background:
+    linear-gradient(180deg, var(--cg-surface-slot-track-tint) 0%, var(--cg-surface-slot-track) 100%);
+  border: 0;
+  box-shadow:
+    inset 0 1.5px 3px rgb(var(--cg-shadow-rgb) / 0.14),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.65);
+}
+
+:root[data-theme="dark"] .liquid-pill-track {
+  background: var(--cg-surface-slot-track);
+  box-shadow:
+    inset 0 1.5px 3px rgba(0, 0, 0, 0.45),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.08);
+}
+
+/* 分段器弹性凸起选中水滴胶囊 */
+.cg-slot-thumb {
+  background: var(--cg-surface-slot-thumb);
+  color: var(--cg-text-primary);
+  box-shadow:
+    inset 0 1px 0 var(--cg-specular-top),
+    var(--cg-shadow-slot-thumb);
+}
+
+/* 洁白水滴圆钮 / 次要胶囊 */
+.cg-pill-white {
+  background: var(--cg-surface-pill-white);
+  color: var(--cg-text-primary);
+  border: 0;
+  box-shadow:
+    inset 0 1px 0 var(--cg-specular-top),
+    inset 0 -1px 0 var(--cg-refract-bottom),
+    var(--cg-shadow-pill);
+}
+
+/* 3. 外凸大型列表面板 / 视频卡片区容器 */
+.liquid-surface {
+  background: var(--cg-surface-panel);
+  border: 0;
+  box-shadow:
+    inset 0 1.5px 0 var(--cg-specular-top),
+    inset 0 -1px 0 var(--cg-refract-bottom),
+    var(--cg-shadow-card);
+}
+
+/* 4. 高层悬浮水晶模态窗（设置弹窗、侧抽屉、右键菜单、Action Sheet、灵动岛） */
+.liquid-glass-elevated {
+  background: var(--cg-surface-elevated);
+  border: 0;
+  box-shadow:
+    inset 0 1.5px 0 var(--cg-specular-top),
+    inset 0 -1px 0 var(--cg-refract-bottom),
+    var(--cg-shadow-elevated);
+}
+
+/* 移动端侧滑抽屉高纯度实润水滴表层（零 backdrop-filter 下确保前景 100% 清晰纯净） */
+.cg-drawer-surface {
+  background: var(--cg-surface-drawer);
+}
+
+/* 5. 子面板 / 弹窗内部通用双态衬底（随主题色协调微染，彻底告别死白与硬灰边框） */
+.cg-panel-sidebar {
+  background: var(--cg-panel-sidebar);
+}
+
+.cg-panel-header {
+  background: var(--cg-panel-header);
+}
+
+.cg-panel-body {
+  background: var(--cg-panel-body);
+}
+
+.cg-surface-subtle {
+  background: var(--cg-surface-subtle);
+}
+
+.cg-list-header {
+  background: var(--cg-list-header);
+}
+
+/* 6. 分组底衬卡、输入凹槽、立体图标透镜座（零硬灰黑描边，带主题色微光折射） */
+.cg-card {
+  background: var(--cg-surface-card);
+  border: 0;
+  box-shadow:
+    inset 0 1px 0 var(--cg-specular-top),
+    inset 0 -1px 0 var(--cg-refract-bottom),
+    inset 0 0 0 1px var(--cg-border),
+    0 4px 14px -4px rgb(var(--cg-shadow-rgb) / 0.14);
+}
+
+:root[data-theme="dark"] .cg-card {
+  box-shadow:
+    inset 0 1px 0 var(--cg-specular-top),
+    inset 0 -1px 0 var(--cg-refract-bottom),
+    inset 0 0 0 1px var(--cg-border),
+    0 6px 16px -4px rgba(0, 0, 0, 0.38);
+}
+
+.cg-card-white {
+  background: var(--cg-surface-card);
+  border: 0;
+  box-shadow:
+    inset 0 1.5px 0 var(--cg-specular-top),
+    inset 0 -1px 0 var(--cg-refract-bottom),
+    inset 0 0 0 1px var(--cg-border),
+    var(--cg-shadow-pill);
+}
+
+.cg-well {
+  background-color: var(--cg-well-bg);
+  border: 0;
+  box-shadow:
+    inset 0 1.5px 3px rgb(var(--cg-shadow-rgb) / 0.12),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.72);
+  color: var(--cg-text-primary);
+  transition:
+    background-color 130ms ease,
+    box-shadow 130ms ease;
+}
+
+:root[data-theme="dark"] .cg-well {
+  box-shadow:
+    inset 0 1.5px 3px rgba(0, 0, 0, 0.42),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.08);
+  color: var(--cg-text-primary);
+}
+
+.cg-well::placeholder {
+  color: var(--cg-text-muted);
+}
+
+.cg-well:focus {
+  background-color: var(--cg-well-focus-bg);
+  box-shadow:
+    0 0 0 3px rgb(var(--cg-accent-rgb) / 0.22),
+    inset 0 1px 2px rgb(var(--cg-shadow-rgb) / 0.08);
+  outline: none;
+}
+
+:root[data-theme="dark"] .cg-well:focus {
+  background-color: var(--cg-well-focus-bg);
+  box-shadow:
+    0 0 0 3px rgb(var(--cg-accent-rgb) / 0.28),
+    inset 0 1px 2px rgba(0, 0, 0, 0.35);
+}
+
+.cg-icon-lens {
+  background: var(--cg-surface-pill-white);
+  border: 0;
+  box-shadow:
+    inset 0 1px 0 var(--cg-specular-top),
+    inset 0 -1px 0 var(--cg-refract-bottom),
+    0 3px 8px -2px rgb(var(--cg-shadow-rgb) / 0.14);
+  color: var(--cg-accent-text);
+}
+
+:root[data-theme="dark"] .cg-icon-lens {
+  box-shadow:
+    inset 0 1px 0 var(--cg-specular-top),
+    inset 0 -1px 0 var(--cg-refract-bottom),
+    0 4px 10px -2px rgba(0, 0, 0, 0.38);
+}
+
+/* 主按钮：黑曜主胶囊 / 强调主题色光学立面按钮 */
+.cg-btn-primary {
+  background-color: var(--cg-accent);
+  background-image: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.14) 0%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  color: var(--cg-on-accent);
+  border: 0;
+  box-shadow:
+    0 6px 18px -4px rgb(var(--cg-accent-rgb) / 0.34),
+    0 2px 6px -1px rgb(var(--cg-accent-rgb) / 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.26);
+  transform: translate3d(0, 0, 0);
+  transition:
+    transform 170ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 100ms linear;
+}
+
+:root[data-theme="dark"] .cg-btn-primary {
+  box-shadow:
+    0 8px 22px -4px rgba(0, 0, 0, 0.52),
+    inset 0 1px 0 rgba(255, 255, 255, 0.32);
+}
+
+.cg-btn-primary:hover:not(:disabled) {
+  opacity: 0.92;
+}
+
+.cg-btn-primary:active:not(:disabled) {
+  transform: translate3d(0, 0, 0) scale(0.965);
+  transition-duration: 60ms;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 次级按钮：洁白水滴微晶按钮（零硬描边） */
+.cg-btn-secondary {
+  background: var(--cg-surface-pill-white);
+  color: var(--cg-text-primary);
+  border: 0;
+  box-shadow:
+    inset 0 1px 0 var(--cg-specular-top),
+    inset 0 -1px 0 var(--cg-refract-bottom),
+    var(--cg-shadow-pill);
+  transform: translate3d(0, 0, 0);
+  transition:
+    transform 170ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 110ms ease;
+}
+
+.cg-btn-secondary:hover:not(:disabled) {
+  opacity: 0.94;
+}
+
+.cg-btn-secondary:active:not(:disabled) {
+  transform: translate3d(0, 0, 0) scale(0.965);
+  transition-duration: 60ms;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 幽灵按钮：顶栏 / 侧栏 / 行内轻交互 */
+.cg-btn-ghost {
+  background-color: transparent;
+  color: var(--cg-text-secondary);
+  border: 0;
+  transform: translate3d(0, 0, 0);
+  transition:
+    transform 170ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 110ms ease,
+    color 110ms ease;
+}
+
+.cg-btn-ghost:hover:not(:disabled) {
+  background-color: var(--cg-hover-fill);
+  color: var(--cg-text-primary);
+}
+
+.cg-btn-ghost:active:not(:disabled) {
+  transform: translate3d(0, 0, 0) scale(0.955);
+  transition-duration: 60ms;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 桌面端内嵌无边框窗口控制按钮（— □ ×）：100% 仅驱动 GPU transform 与 opacity，零颜色重绘过渡 */
+.cg-win-ctrl-btn {
+  position: relative;
+  isolation: isolate;
+  background-color: transparent;
+  color: var(--cg-text-secondary);
+  border: 0;
+  transform: translate3d(0, 0, 0) scale(1);
+  transition:
+    transform 165ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 105ms linear;
+}
+
+.cg-win-ctrl-btn::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background-color: var(--cg-hover-fill);
+  opacity: 0;
+  transform: translate3d(0, 0, 0) scale(0.86);
+  transition:
+    transform 155ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 105ms linear;
+  pointer-events: none;
+}
+
+.cg-win-ctrl-btn:hover:not(:disabled) {
+  color: var(--cg-text-primary);
+}
+
+.cg-win-ctrl-btn:hover:not(:disabled)::before {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+}
+
+.cg-win-ctrl-btn:active:not(:disabled) {
+  transform: translate3d(0, 0, 0) scale(0.88);
+  opacity: 0.86;
+  transition-duration: 55ms;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cg-win-ctrl-close::before,
+:root[data-theme="dark"] .cg-win-ctrl-close::before {
+  background-color: #ef4444;
+}
+
+.cg-win-ctrl-close:hover:not(:disabled) {
+  color: #ffffff;
+}
+
+/* 7. 120Hz 文件列表行与网格卡片（外凸内平 + CSS contain 渲染隔离） */
+.cg-file-row {
+  contain: layout style paint;
+  transform: translate3d(0, 0, 0);
+  transition:
+    transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 90ms ease;
+}
+
+.cg-file-row:hover {
+  background-color: var(--cg-hover-fill);
+}
+
+.cg-file-row:active {
+  transform: translate3d(0, 0, 0) scale(0.988);
+  background-color: var(--cg-press-fill);
+  transition-duration: 55ms;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 首页视频内部平嵌卡（严禁大框套厚阴影小框，仅轻量晶面 + 随主题微染高光） */
+.cg-video-flat-card {
+  contain: layout style paint;
+  transform: translate3d(0, 0, 0);
+  background: var(--cg-video-flat-bg);
+  box-shadow:
+    inset 0 1px 0 var(--cg-specular-top),
+    inset 0 -1px 0 var(--cg-refract-bottom),
+    0 2px 8px -2px rgb(var(--cg-shadow-rgb) / 0.09);
+  transition:
+    transform 170ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 110ms ease;
+}
+
+:root[data-theme="dark"] .cg-video-flat-card {
+  box-shadow:
+    inset 0 1px 0 var(--cg-specular-top),
+    inset 0 -1px 0 var(--cg-refract-bottom),
+    0 3px 10px -2px rgba(0, 0, 0, 0.32);
+}
+
+.cg-video-flat-card:hover {
+  background: var(--cg-video-flat-hover-bg);
+}
+
+.cg-video-flat-card:active {
+  transform: translate3d(0, 0, 0) scale(0.972);
+  transition-duration: 60ms;
+}
+
+.cg-file-card {
+  contain: layout style paint;
+  transform: translate3d(0, 0, 0);
+  background: var(--cg-surface-card);
+  border: 0;
+  box-shadow:
+    inset 0 1.5px 0 var(--cg-specular-top),
+    inset 0 -1px 0 var(--cg-refract-bottom),
+    var(--cg-shadow-pill);
+  transition:
+    transform 170ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 130ms ease;
+}
+
+.cg-file-card:hover {
+  box-shadow:
+    inset 0 1.5px 0 var(--cg-specular-top),
+    inset 0 -1px 0 var(--cg-refract-bottom),
+    0 0 0 1.5px rgb(var(--cg-accent-rgb) / 0.25),
+    var(--cg-shadow-card);
+}
+
+.cg-file-card:active {
+  transform: translate3d(0, 0, 0) scale(0.972);
+  transition-duration: 60ms;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 云盘空间卡片 */
+.cg-drive-tile {
+  background: var(--cg-surface-card);
+  border: 0;
+  box-shadow:
+    inset 0 1.5px 0 var(--cg-specular-top),
+    inset 0 -1px 0 var(--cg-refract-bottom),
+    var(--cg-shadow-card);
+  transform: translate3d(0, 0, 0);
+  transition:
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 120ms ease;
+}
+
+.cg-drive-tile:hover {
+  transform: translate3d(0, -1.5px, 0);
+}
+
+.cg-drive-tile:active {
+  transform: translate3d(0, 0, 0) scale(0.972);
+  transition-duration: 60ms;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 顶缘静态光学折射高光线 */
+.liquid-refract-rim {
+  pointer-events: none;
+  background: var(--cg-refract-rim);
+}
+
+/* ============================================================================
+   Dynamic Transfer Capsule（底部跨盘中转灵动岛 · 双态与主题色自适应）
+   ============================================================================ */
+.cg-light-dock {
+  background: var(--cg-surface-elevated);
+  color: var(--cg-text-primary);
+  border: 0;
+  box-shadow:
+    inset 0 1.5px 0 var(--cg-specular-top),
+    inset 0 -1px 0 var(--cg-refract-bottom),
+    var(--cg-shadow-elevated);
+}
+
+.cg-light-well {
+  background-color: var(--cg-well-bg);
+  border: 0;
+  box-shadow: inset 0 1.5px 3px rgb(var(--cg-shadow-rgb) / 0.14);
+}
+
+:root[data-theme="dark"] .cg-light-well {
+  box-shadow: inset 0 1.5px 3px rgba(0, 0, 0, 0.42);
+}
+
+.cg-light-card {
+  background: var(--cg-surface-card);
+  border: 0;
+  box-shadow:
+    inset 0 1px 0 var(--cg-specular-top),
+    inset 0 -1px 0 var(--cg-refract-bottom);
+}
+
+.cg-light-thumb {
+  background: var(--cg-surface-slot-thumb);
+  border: 0;
+  box-shadow:
+    inset 0 1px 0 var(--cg-specular-top),
+    var(--cg-shadow-slot-thumb);
+}
+
+@keyframes cgChromaticShimmer {
+  0% {
+    transform: translate3d(-35%, 0, 0);
+  }
+  50% {
+    transform: translate3d(35%, 0, 0);
+  }
+  100% {
+    transform: translate3d(-35%, 0, 0);
+  }
+}
+
+.cg-light-chromatic-line {
+  background: linear-gradient(
+    90deg,
+    rgba(56, 189, 248, 0) 0%,
+    rgba(56, 189, 248, 0.55) 24%,
+    rgba(99, 102, 241, 0.58) 50%,
+    rgba(244, 114, 182, 0.48) 76%,
+    rgba(56, 189, 248, 0) 100%
+  );
+  animation: cgChromaticShimmer 2.4s ease-in-out infinite;
+}
+
+/* 隐藏横向滑动条 */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* 极简微透细滚动条 */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--cg-scrollbar-thumb);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--cg-scrollbar-thumb-hover);
+}
+
+/* 8. 真全屏视频沉浸暗场容器 */
+.cg-video-fullscreen-stage {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100dvh;
+  z-index: 110;
+  background-color: #000000;
+  touch-action: manipulation;
+}
+
+/* ============================================================================
+   9. PDF 高清文本选择层 (TextLayer) 与页内搜索高亮
+   ============================================================================ */
+.cg-pdf-text-layer {
+  user-select: text;
+  -webkit-user-select: text;
+  line-height: 1;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+}
+
+.cg-pdf-text-layer :is(span, br) {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.cg-pdf-text-layer ::selection {
+  background: rgb(var(--cg-accent-rgb) / 0.22);
+  color: transparent;
+}
+
+.cg-pdf-text-layer mark.cg-pdf-match {
+  background-color: rgba(250, 204, 21, 0.45);
+  color: transparent;
+  border-radius: 2px;
+  padding: 0;
+}
+
+.cg-pdf-text-layer mark.cg-pdf-match-active {
+  background-color: rgba(249, 115, 22, 0.56);
+  box-shadow: 0 0 0 1px rgba(234, 88, 12, 0.65);
+}
+
+/* ============================================================================
+   10. Word 高保真纸张阅读器 (docx-preview) & 富文本编辑画布 (TipTap)
+   ============================================================================ */
+.cg-docx-preview-host,
+.cg-docx-preview-host * {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.cg-docx-preview-host .docx-wrapper {
+  background: transparent !important;
+  padding: 16px 8px 36px !important;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 20px;
+}
+
+.cg-docx-preview-host .docx-wrapper > section.docx {
+  background: #ffffff !important;
+  box-shadow:
+    0 10px 30px -10px rgba(36, 62, 124, 0.16),
+    0 0 0 1px rgba(15, 23, 42, 0.07) !important;
+  border-radius: 10px;
+  margin-bottom: 0 !important;
+  max-width: 100%;
+}
+
+.cg-docx-preview-host mark.cg-word-match {
+  background-color: rgba(250, 204, 21, 0.48);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 1px;
+}
+
+.cg-docx-preview-host mark.cg-word-match-active {
+  background-color: rgba(249, 115, 22, 0.62);
+  color: #111827;
+  box-shadow: 0 0 0 1px rgba(234, 88, 12, 0.65);
+}
+
+/* TipTap Word A4 仿真文档编辑排版规范 */
+.cg-word-editor-prose,
+.cg-word-editor-prose * {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.cg-word-editor-prose {
+  outline: none;
+  color: #18181b;
+  font-size: 15px;
+  line-height: 1.8;
+  word-break: break-word;
+}
+
+.cg-word-editor-prose > *:first-child {
+  margin-top: 0;
+}
+
+.cg-word-editor-prose p {
+  margin: 0.45em 0;
+}
+
+.cg-word-editor-prose p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  color: rgba(9, 9, 11, 0.32);
+  pointer-events: none;
+  height: 0;
+}
+
+.cg-word-editor-prose h1 {
+  font-size: 1.85em;
+  font-weight: 700;
+  line-height: 1.32;
+  margin: 0.9em 0 0.45em;
+  color: #09090b;
+}
+
+.cg-word-editor-prose h2 {
+  font-size: 1.45em;
+  font-weight: 700;
+  line-height: 1.38;
+  margin: 0.85em 0 0.4em;
+  color: #111827;
+}
+
+.cg-word-editor-prose h3 {
+  font-size: 1.2em;
+  font-weight: 600;
+  line-height: 1.45;
+  margin: 0.75em 0 0.35em;
+  color: #1f2937;
+}
+
+.cg-word-editor-prose h4 {
+  font-size: 1.06em;
+  font-weight: 600;
+  margin: 0.65em 0 0.3em;
+}
+
+.cg-word-editor-prose ul {
+  list-style-type: disc;
+  padding-left: 1.65em;
+  margin: 0.5em 0;
+}
+
+.cg-word-editor-prose ol {
+  list-style-type: decimal;
+  padding-left: 1.65em;
+  margin: 0.5em 0;
+}
+
+.cg-word-editor-prose li > p {
+  margin: 0.2em 0;
+}
+
+.cg-word-editor-prose blockquote {
+  border-left: 3px solid rgb(var(--cg-accent-rgb) / 0.32);
+  background: rgba(241, 245, 253, 0.65);
+  padding: 0.55em 1em;
+  margin: 0.75em 0;
+  border-radius: 0 10px 10px 0;
+  color: #3f3f46;
+}
+
+.cg-word-editor-prose pre {
+  background: #f4f6fb;
+  border: 1px solid rgba(44, 72, 138, 0.12);
+  border-radius: 10px;
+  padding: 0.85em 1em;
+  margin: 0.75em 0;
+  overflow-x: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.88em;
+}
+
+.cg-word-editor-prose code {
+  background: rgba(44, 72, 138, 0.075);
+  border-radius: 4px;
+  padding: 0.1em 0.35em;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.9em;
+}
+
+.cg-word-editor-prose pre code {
+  background: transparent;
+  padding: 0;
+}
+
+.cg-word-editor-prose hr {
+  border: 0;
+  border-top: 1px solid rgba(44, 72, 138, 0.16);
+  margin: 1.25em 0;
+}
+
+.cg-word-editor-prose a {
+  color: #2563eb;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.cg-word-editor-prose img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+  margin: 0.6em auto;
+  display: block;
+}
+
+.cg-word-editor-prose table {
+  border-collapse: collapse;
+  table-layout: auto;
+  width: 100%;
+  margin: 0.9em 0;
+  overflow: hidden;
+}
+
+.cg-word-editor-prose th,
+.cg-word-editor-prose td {
+  border: 1px solid #cbd5e1;
+  padding: 0.48em 0.7em;
+  vertical-align: top;
+  min-width: 64px;
+  position: relative;
+}
+
+.cg-word-editor-prose th {
+  background-color: #f1f5f9;
+  font-weight: 600;
+  text-align: left;
+}
+
+.cg-word-editor-prose .selectedCell::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: rgba(59, 130, 246, 0.12);
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .pc-spring[aria-pressed="true"] { animation: pc-select 380ms ease-out; }
+  .pc-spring:active { transform: scale(.91); }
+  @keyframes pc-select {
+    0% {transform: scale(.91)}
+    48% {transform: scale(1.065)}
+    74% {transform: scale(.985)}
+    100% {transform: scale(1)}
+  }
+}
+
+.pc-choice {
+  margin: auto;
+  padding: 0;
+  background: var(--cg-surface-card-solid);
+  color: var(--cg-text-primary);
+  border: 1px solid rgb(255 255 255 / .36);
+  border-radius: 24px;
+  width: min(420px,calc(100vw - 24px));
+  box-shadow: 0 18px 52px rgb(32 34 86 / .18);
+}
+.pc-choice::backdrop { background: rgb(19 22 54 / .28); }
+@media (max-width: 639px) {
+  .pc-choice { margin-bottom: max(12px,env(safe-area-inset-bottom)); }
+  .pc-shelf-tools > div:first-child { flex:1; max-width: 280px; }
+  .pc-shelf-tools > div:first-child button { min-width:0; flex:1; padding-inline:0; white-space:nowrap; }
+  .pc-shelf-tools > div:last-child button { justify-content:center; padding:0 9px; height:35px; min-width:35px; gap:4px; }
+  .pc-shelf-tools > div:last-child button:first-child { padding:0; }
+}
+@media (max-width: 419px) {
+  .pc-shelf-tools > div:last-child button[aria-label="阅读助手"] span { display:none; }
+}
+@media (max-width: 360px) {
+  .pc-shelf-tools > div:last-child button span { display:none; }
+}
+@media (prefers-reduced-motion:no-preference) {
+  .pc-choice[open] { animation: pc-open .32s cubic-bezier(.18,1.25,.4,1); }
+  @keyframes pc-open { from {opacity:0;transform:translateY(16px) scale(.97)} to {opacity:1;transform:translateY(0) scale(1)} }
+}

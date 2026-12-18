@@ -1,0 +1,80 @@
+{
+  "fixture_id": "02_health_response_v2",
+  "description": "PureCloud GET /v1/health 真实生产响应契约样本（含 MountedDriveSummary 真实字段与对象型 auth_warnings）",
+  "response": {
+    "ok": true,
+    "service": "PureCloud Sync Hub",
+    "version": "1.0.0",
+    "engine_state": "running",
+    "openlist_base_url": "http://127.0.0.1:5244",
+    "google_drive_reachable": true,
+    "standby_drives": [],
+    "active_sync_mounts": ["/gdrive"],
+    "auth_warnings": [
+      {
+        "mount_path": "/quark",
+        "kind": "quark",
+        "auth_expired": true,
+        "message": "夸克网盘 Cookie 已过期，请重新扫码授权"
+      }
+    ],
+    "drives": [
+      {
+        "id": 1,
+        "mount_path": "/gdrive",
+        "driver": "GoogleDrive",
+        "kind": "gdrive",
+        "remark": "主力谷歌盘",
+        "status": "work",
+        "disabled": false,
+        "order": 0,
+        "modified": "2026-12-02T10:00:00Z",
+        "show_on_home": true,
+        "auth_expired": false,
+        "status_message": ""
+      },
+      {
+        "id": 2,
+        "mount_path": "/quark",
+        "driver": "Quark",
+        "kind": "quark",
+        "remark": "影音夸克盘",
+        "status": "cookie expired 401",
+        "disabled": false,
+        "order": 1,
+        "modified": "2026-12-02T10:00:00Z",
+        "show_on_home": true,
+        "auth_expired": true,
+        "status_message": "夸克网盘 Cookie 已过期，请重新扫码授权"
+      },
+      {
+        "id": 3,
+        "mount_path": "/aliyun",
+        "driver": "AliyundriveOpen",
+        "kind": "aliyun",
+        "remark": "暂停阿里盘",
+        "status": "disabled",
+        "disabled": true,
+        "order": 2,
+        "modified": "2026-12-02T10:00:00Z",
+        "show_on_home": true,
+        "auth_expired": false,
+        "status_message": ""
+      }
+    ],
+    "allow_full_browse": true,
+    "revisions": {
+      "pureview": 17,
+      "pureread": 29,
+      "purenote": 42
+    },
+    "bound_roots": {
+      "sync_root": "/gdrive/Pure Series",
+      "pureview_root": "/gdrive/Pure Series/PureView",
+      "pureread_root": "/gdrive/Pure Series/PureRead",
+      "purenote_root": "/gdrive/Pure Series/PureNote",
+      "notes_root": "/gdrive/Pure Series/PureNote",
+      "media_root": "/gdrive/Pure Series/PureView"
+    }
+  }
+}
