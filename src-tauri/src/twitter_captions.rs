@@ -48,24 +48,61 @@ async fn save_track(
     if !playlist(&body) {
         return prepare_caption(language, body.into());
     }
-    if body.contains("#EXT-X-KEY:") || body.contains("#EXT-X-BYTERANGE:") {
-        return Err("暂不支持此字幕格式".into());
+    if body
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("#EXT-X-KEY:"))
+        .any(|attrs| !attrs.split(',').any(|a| a.trim() == "METHOD=NONE"))
+    {
+        return Err("来源字幕已加密，无法直接读取".into());
     }
     let mut bytes = body.len();
     let mut seen = HashSet::new();
     let mut output = String::from("WEBVTT\n\n");
     let mut timeline = 0.0;
-    for (index, raw) in body
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .enumerate()
-    {
-        if index >= 512 {
+    let mut range = None;
+    let mut previous: Option<(Url, String, usize)> = None;
+    let mut count = 0;
+    for raw in body.lines().map(str::trim) {
+        if let Some(value) = raw.strip_prefix("#EXT-X-BYTERANGE:") {
+            range = Some(value.trim());
+            continue;
+        }
+        if raw.is_empty() || raw.starts_with('#') {
+            continue;
+        }
+        count += 1;
+        if count > 512 {
             return Err("字幕分段过多".into());
         }
         let part = child(url, raw).ok_or("字幕分段地址无效")?;
-        let text = read(client, &part).await?;
+        let text = if let Some(value) = range.take() {
+            // Reuse the bounded WebVTT object for consecutive byte ranges.
+            let (length, offset) = value
+                .split_once('@')
+                .map_or((value, None), |(n, o)| (n, Some(o)));
+            let length = length.parse::<usize>().map_err(|_| "字幕分段长度无效")?;
+            let start = match offset {
+                Some(raw) => raw.parse::<usize>().map_err(|_| "字幕分段偏移无效")?,
+                None => {
+                    previous
+                        .as_ref()
+                        .filter(|(u, _, _)| u == &part)
+                        .ok_or("字幕分段缺少偏移")?
+                        .2
+                }
+            };
+            let end = start.checked_add(length).ok_or("字幕分段越界")?;
+            let data = match previous.take() {
+                Some((u, data, _)) if u == part => data,
+                _ => read(client, &part).await?,
+            };
+            let segment = data.get(start..end).ok_or("字幕分段越界")?.to_owned();
+            previous = Some((part, data, end));
+            segment
+        } else {
+            previous = None;
+            read(client, &part).await?
+        };
         bytes += text.len();
         if bytes > SUBTITLE_MAX_BYTES {
             return Err("字幕文件超过大小上限".into());
@@ -170,6 +207,44 @@ mod tests {
         io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
         net::TcpListener,
     };
+
+    #[tokio::test]
+    async fn pc031_unencrypted_byte_ranges_share_one_download() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = Url::parse(&format!(
+            "http://{}/cc.m3u8",
+            listener.local_addr().unwrap()
+        ))
+        .unwrap();
+        let first = "WEBVTT\n\n00:00.000 --> 00:01.000\n你好\n\n";
+        let second = "WEBVTT\n\n00:01.000 --> 00:02.000\nWorld\n";
+        let body = format!("#EXTM3U\n#EXT-X-KEY:METHOD=NONE\n#EXT-X-BYTERANGE:{}@0\nall.vtt\n#EXT-X-BYTERANGE:{}\nall.vtt", first.len(), second.len());
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = BufReader::new(socket);
+            let mut line = String::new();
+            socket.read_line(&mut line).await.unwrap();
+            assert_eq!(line.trim_end(), "GET /all.vtt HTTP/1.1");
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{first}{second}",
+                first.len() + second.len()
+            );
+            socket.get_mut().write_all(reply.as_bytes()).await.unwrap();
+        });
+        let file = save_track(
+            &Client::builder().no_proxy().build().unwrap(),
+            &base,
+            "en",
+            body,
+        )
+        .await
+        .unwrap();
+        server.await.unwrap();
+        let cues = parse_subtitle_text(std::str::from_utf8(&file.data).unwrap());
+        assert_eq!(cues.len(), 2);
+        assert_eq!(cues[0].text, "你好");
+        assert_eq!(cues[1].text, "World");
+    }
 
     #[tokio::test]
     async fn test_pc_bug_020_x_master_loads_only_subtitles_and_merges_webvtt() {

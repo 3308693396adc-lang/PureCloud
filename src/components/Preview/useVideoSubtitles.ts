@@ -1,122 +1,104 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-
-interface SubtitleCue {
-  start: number;
-  end: number;
-  text: string;
-}
+import {
+  atTime, displayLines, nextIndex, prepareSubtitles, translationTarget,
+  type SubtitleCue, type SubtitleMode,
+} from "./subtitleTracks";
 
 interface SubtitleSession {
-  request: { path: string };
-  cues: SubtitleCue[];
-  latestEnd: number[];
+  path: string;
+  tracks: ReturnType<typeof prepareSubtitles>;
   translations: Map<string, string>;
+  retryAt: number;
   status: string;
 }
 
 export function useVideoSubtitles(fullPath: string, time: number) {
-  const [request, setRequest] = useState<{ path: string } | null>(null);
+  const [request, setRequest] = useState<{ path: string; mode: SubtitleMode } | null>(null);
   const [loaded, setLoaded] = useState<SubtitleSession | null>(null);
   const active = useRef<SubtitleSession | null>(null);
   const translating = useRef<SubtitleSession | null>(null);
-  const enabled = request?.path === fullPath;
+  const mode = request?.path === fullPath ? request.mode : "off";
+  const enabled = mode !== "off";
 
-  const setEnabled = useCallback((path: string, next: boolean) => {
-    setRequest((current) => {
-      if (next) return current?.path === path ? current : { path };
-      return current?.path === path ? null : current;
-    });
+  const setMode = useCallback((path: string, mode: SubtitleMode) => {
+    setRequest(mode === "off" ? null : { path, mode });
   }, []);
 
   useEffect(() => {
-    setRequest((current) => current?.path === fullPath ? current : null);
+    setRequest(current => current?.path === fullPath ? current : null);
   }, [fullPath]);
 
   useEffect(() => {
-    if (!request || request.path !== fullPath) return;
+    if (!enabled) return;
     const session: SubtitleSession = {
-      request,
-      cues: [],
-      latestEnd: [],
+      path: fullPath,
+      tracks: prepareSubtitles([]),
       translations: new Map(),
+      retryAt: 0,
       status: "正在读取字幕…",
     };
     active.current = session;
     setLoaded(session);
-    void invoke<SubtitleCue[]>("fs_get_video_subtitles", { fullPath })
-      .then((cues) => {
+    void invoke<SubtitleCue[][]>("fs_get_video_subtitles", { fullPath })
+      .then(files => {
         if (active.current !== session) return;
-        session.cues = cues;
-        let end = 0;
-        session.latestEnd = cues.map((cue) => (end = Math.max(end, cue.end)));
-        session.status = cues.length ? "" : "「字幕」文件夹及视频目录内未找到同名字幕";
+        session.tracks = prepareSubtitles(files);
+        session.status = files.length ? "" : "「字幕」文件夹和视频目录中未找到同名字幕";
         setLoaded({ ...session });
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (active.current !== session) return;
-        session.status = "字幕读取失败。关闭后可重试";
+        session.status = String(error).includes("没有有效时间轴")
+          ? "字幕文件没有有效时间轴" : "字幕读取失败，关闭后可重试";
         setLoaded({ ...session });
       });
     return () => {
       if (active.current === session) active.current = null;
     };
-  }, [fullPath, request]);
+  }, [fullPath, enabled]);
 
-  const track = enabled && loaded?.request === request ? loaded : null;
-  const cues = track?.cues ?? [];
-  let first = 0;
-  let last = cues.length;
-  while (first < last) {
-    const middle = (first + last) >>> 1;
-    if (cues[middle].start <= time) first = middle + 1;
-    else last = middle;
-  }
-  let current = first - 1;
-  while (track && current >= 0 && track.latestEnd[current] > time && cues[current].end <= time) {
-    current -= 1;
-  }
-  const cue = current >= 0 && cues[current].end > time ? cues[current] : null;
-  const from = cue ? current : first;
-
+  const track = enabled && loaded?.path === fullPath ? loaded : null;
+  const target = track && translationTarget(track.tracks, mode);
   useEffect(() => {
     const session = active.current;
-    if (!enabled || !session || !track || track.status || translating.current === session) return;
+    if (!target || !session || !track || session.retryAt > Date.now() ||
+        session.tracks !== track.tracks || translating.current === session) return;
+    const cues = session.tracks.phrases;
+    const current = atTime(cues, time);
+    const from = nextIndex(cues, time);
     const texts = new Set<string>();
     let totalChars = 0;
-    for (const item of track.cues.slice(from, from + 24)) {
+    for (const item of [current, ...cues.slice(from, from + 23)]) {
+      if (!item || session.translations.has(item.text) || texts.has(item.text)) continue;
       if (item.start > time + 35) break;
-      if (session.translations.has(item.text) || texts.has(item.text)) continue;
       const chars = [...item.text].length;
       if (chars > 4500) continue;
       if (totalChars + chars > 4500) break;
       totalChars += chars;
       texts.add(item.text);
     }
-    if (texts.size === 0) return;
-
+    if (!texts.size) return;
     translating.current = session;
     const batch = [...texts];
-    void invoke<string[]>("translate_video_subtitles", { texts: batch })
-      .then((translated) => {
+    void invoke<string[]>("translate_video_subtitles", { texts: batch, target: target === "zh" ? "zh-CN" : "en" })
+      .then(translated => {
         if (active.current !== session) return;
-        batch.forEach((text, index) => session.translations.set(text, translated[index] ?? ""));
+        batch.forEach((text, index) => session.translations.set(text, translated[index]));
+        session.retryAt = 0;
       })
-      .catch(() => {
-        if (active.current === session) session.status = "翻译暂不可用。关闭后可重试";
-      })
+      .catch(() => { session.retryAt = Date.now() + 15000; })
       .finally(() => {
         if (translating.current === session) translating.current = null;
         if (active.current === session) setLoaded({ ...session });
       });
-  }, [enabled, track, from, time]);
+  }, [target, track, time]);
 
-  const translated = cue ? track?.translations.get(cue.text) : "";
+  const [original, translated] = track
+    ? displayLines(track.tracks, time, mode, track.translations) : ["", ""];
+  const failed = target && track?.retryAt && (mode === "both" ? !translated : !original);
   return {
-    enabled,
-    setEnabled,
-    original: cue?.text ?? "",
-    translated: translated === cue?.text ? "" : translated ?? "",
-    status: enabled ? track?.status ?? "正在读取字幕…" : "",
+    enabled, mode, setMode, original, translated,
+    status: !enabled ? "" : failed ? "翻译暂不可用，将自动重试" : track?.status ?? "正在读取字幕…",
   };
 }

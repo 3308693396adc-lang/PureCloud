@@ -6,7 +6,6 @@ import {
   Activity,
   AudioWaveform,
   Check,
-  Captions,
   Columns2,
   Ear,
   ExternalLink,
@@ -45,6 +44,8 @@ import {
   updateAndroidNativeSubtitles,
   updateAndroidNativeVideoSources,
 } from "../../utils/androidBridge";
+import { SubtitlePicker } from "./SubtitlePicker";
+import type { SubtitleMode } from "./subtitleTracks";
 import { useVideoSubtitles } from "./useVideoSubtitles";
 import {
   startDesktopWindowDragIfBlank,
@@ -301,7 +302,8 @@ export default function VideoPlayerView({
   const [currentTime, setCurrentTime] = useState<number>(0);
   const {
     enabled: subtitlesEnabled,
-    setEnabled: setSubtitlesEnabled,
+    mode: subtitleMode,
+    setMode: setSubtitleMode,
     original: subtitleOriginal,
     translated: subtitleTranslation,
     status: subtitleStatus,
@@ -678,13 +680,14 @@ export default function VideoPlayerView({
           error?: string;
           prefs?: Partial<VideoPlayerPrefs>;
           subtitlesEnabled?: boolean;
+          subtitleMode?: SubtitleMode;
         };
 
         if (evt.fullPath && evt.fullPath !== currentEntryRef.current.full_path) return;
         if (evt.type === "subtitles") {
           if (evt.fullPath !== currentEntryRef.current.full_path) return;
           if (typeof evt.subtitlesEnabled === "boolean") {
-            setSubtitlesEnabled(evt.fullPath, evt.subtitlesEnabled);
+            setSubtitleMode(evt.fullPath, evt.subtitleMode ?? (evt.subtitlesEnabled ? "both" : "off"));
           }
           if (typeof evt.currentTime === "number" && Number.isFinite(evt.currentTime)) {
             setCurrentTime(evt.currentTime);
@@ -738,7 +741,7 @@ export default function VideoPlayerView({
       delete window.__onAndroidNativeVideoEvent;
       closeAndroidNativeVideoPlayer();
     };
-  }, [onToast, setSubtitlesEnabled]);
+  }, [onToast, setSubtitleMode]);
 
   // 切换视频归零静默重连计数，并在网络恢复在线时自动静默重连
   useEffect(() => {
@@ -2136,17 +2139,7 @@ export default function VideoPlayerView({
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
-          <button
-            type="button"
-            aria-label="中英双语字幕"
-            aria-pressed={subtitlesEnabled}
-            title="中英双语字幕 · 联网翻译「字幕」文件夹或视频旁的字幕"
-            onClick={() => setSubtitlesEnabled(entry.full_path, !subtitlesEnabled)}
-            className={`cg-tap flex h-8 items-center gap-1 rounded-full px-2.5 text-[11.5px] font-medium hover:bg-white/12 ${subtitlesEnabled ? "bg-white/15 text-white" : "text-white/85"}`}
-          >
-            <Captions className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">双语</span>
-          </button>
+          <SubtitlePicker mode={subtitleMode} onChange={mode => setSubtitleMode(entry.full_path, mode)} />
           <button
             type="button"
             onClick={handleCycleFitMode}

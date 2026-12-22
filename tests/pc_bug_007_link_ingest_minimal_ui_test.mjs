@@ -629,7 +629,7 @@ describe("PC-BUG-007 链接解析极简 UI、目录按需选择、倒三角收�
     assert.equal("preferred_subtitle_langs" in res.submitInput, false, "提交载荷绝不能包含已删除的 preferred_subtitle_langs");
   });
 
-  test("图集不显示视频选项，支持保存全部或单张", async () => {
+  test("图集不显示视频选项，支持勾选保存全部或单张", async () => {
     const result = await cdp.evalAsync(`
       (async () => {
         const wait = (ms) => new Promise(r => setTimeout(r, ms));
@@ -638,31 +638,35 @@ describe("PC-BUG-007 链接解析极简 UI、目录按需选择、倒三角收�
         window.__PC007_API__.renderIngest(true);
         await wait(280);
         const dialog = document.querySelector('[role="dialog"]');
-        const click = text => Array.from(dialog.querySelectorAll("button"))
-          .find(b => b.textContent.trim() === text).click();
+        const clickPrefix = prefix => Array.from(dialog.querySelectorAll("button"))
+          .find(b => b.textContent.trim().startsWith(prefix)).click();
         const field = dialog.querySelector("textarea");
         Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set
           .call(field, "https://www.douyin.com/note/1000000000000000");
         field.dispatchEvent(new Event("input", { bubbles: true }));
         await wait(100);
-        click("解析");
+        clickPrefix("解析");
         await wait(350);
-        const picker = dialog.querySelector('[data-testid="ingest-image-select"]');
-        const before = [picker?.value, dialog.innerText.includes("图片链接"),
-          /MP4 视频|最高画质|清晰度|同时保存字幕/.test(dialog.innerText)];
+        const item1 = dialog.querySelector('[data-testid="ingest-media-item-image_1"]');
+        const item2 = dialog.querySelector('[data-testid="ingest-media-item-image_2"]');
+        const before = [
+          item1?.getAttribute("aria-checked") === "true" && item2?.getAttribute("aria-checked") === "true",
+          dialog.innerText.includes("图片链接"),
+          /MP4 视频|最高画质|清晰度|同时保存字幕/.test(dialog.innerText),
+        ];
         window.__PC007__.invokeLog.length = 0;
-        click("保存");
+        clickPrefix("保存");
         await wait(240);
-        Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(picker, "image_2");
-        picker.dispatchEvent(new Event("change", { bubbles: true }));
+        // 取消勾选第 1 张，仅保留第 2 张再保存
+        item1.click();
         await wait(120);
-        click("保存");
+        clickPrefix("保存");
         await wait(220);
         return { before, inputs: window.__PC007__.invokeLog.filter(c => c.cmd === "video_submit_ingest")
           .map(c => [c.payload.input.spec, c.payload.input.quality_id, c.payload.input.save_subtitles]) };
       })()
     `);
-    assert.deepEqual(result.before, ["all_images", true, false]);
+    assert.deepEqual(result.before, [true, true, false]);
     assert.deepEqual(result.inputs, [
       ["image", "image_1", false], ["image", "image_2", false], ["image", "image_2", false],
     ]);

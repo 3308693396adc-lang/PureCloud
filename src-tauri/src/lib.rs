@@ -392,7 +392,12 @@ async fn update_synced_frontend_prefs(
     let snap = {
         let mut mgr = state.manager.lock().await;
         for (k, v) in sanitized_prefs {
-            mgr.config.frontend_sync_prefs.insert(k, v);
+            let merged = config::merge_frontend_sync_pref_value(
+                &k,
+                mgr.config.frontend_sync_prefs.get(&k).map(String::as_str),
+                &v,
+            );
+            mgr.config.frontend_sync_prefs.insert(k, merged);
         }
         if let Some(mode) = cleaned_theme {
             mgr.config.theme_mode = mode;
@@ -1666,7 +1671,7 @@ async fn fs_preview_content(
 async fn fs_get_video_subtitles(
     state: State<'_, AppState>,
     full_path: String,
-) -> Result<Vec<subtitle_translate::SubtitleCue>, String> {
+) -> Result<Vec<Vec<subtitle_translate::SubtitleCue>>, String> {
     let (client, base_url, token) = get_api_ctx(&state).await?;
     let gateway = get_or_init_media_gateway(&state).await.ok();
     subtitle_translate::load_video_subtitles(
@@ -1679,12 +1684,18 @@ async fn fs_get_video_subtitles(
 async fn translate_video_subtitles(
     state: State<'_, AppState>,
     texts: Vec<String>,
+    target: Option<String>,
 ) -> Result<Vec<String>, String> {
     let proxy = {
         let mgr = state.manager.lock().await;
         resolve_effective_proxy_with_data_dir(&mgr.config, Some(&mgr.paths.data_dir)).effective_proxy
     };
-    subtitle_translate::translate_texts(&texts, proxy.as_deref()).await
+    subtitle_translate::translate_texts(
+        &texts,
+        proxy.as_deref(),
+        target.as_deref().unwrap_or("zh-CN"),
+    )
+    .await
 }
 
 #[tauri::command]

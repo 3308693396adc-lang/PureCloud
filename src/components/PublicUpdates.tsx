@@ -2,7 +2,13 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import { openExternalBrowser } from "../utils/external";
 
-type Available = { state: "available"; version: string; url: string };
+type Available = {
+  state: "available";
+  version: string;
+  url: string;
+  release_url?: string;
+  notes?: string[];
+};
 type Result = Available | { state: "current" | "unconfigured" };
 const day = 86_400_000;
 const lastKey = "purecloud.release.last";
@@ -103,15 +109,36 @@ export function PublicUpdates({ notify }: { notify: (s: string) => void }) {
   }, [notify]);
 
   if (!release) return null;
+  const notes = Array.isArray(release.notes) ? release.notes.filter((s) => typeof s === "string" && s.trim().length > 0) : [];
   return (
-    <aside role="status" className="cg-card-white fixed inset-x-4 bottom-[max(1rem,env(safe-area-inset-bottom))] z-[250] mx-auto max-w-md rounded-2xl p-4 shadow-xl">
+    <aside
+      role="status"
+      data-testid="public-update-banner"
+      className="cg-card-white fixed inset-x-4 bottom-[max(1rem,env(safe-area-inset-bottom))] z-[250] mx-auto max-w-md rounded-2xl p-4 shadow-xl"
+    >
       <p className="font-semibold">PureCloud {release.version} 已发布</p>
-      <p className="cg-text-muted mt-1 text-xs">从 GitHub 下载适用于此设备的新版本，确认后自行安装。</p>
+      {notes.length > 0 ? (
+        <div data-testid="public-update-notes" className="cg-well mt-2 max-h-36 space-y-1 overflow-y-auto rounded-xl px-3 py-2 text-xs">
+          <div className="cg-text-muted text-[11px] font-medium">本次更新内容</div>
+          <ul className="cg-text list-disc space-y-0.5 pl-4 leading-relaxed">
+            {notes.map((line, idx) => (
+              <li key={idx}>{line}</li>
+            ))}
+          </ul>
+        </div>
+      ) : (
+        <p className="cg-text-muted mt-1 text-xs">从 GitHub 下载适用于此设备的新版本，确认后自行安装。</p>
+      )}
       <div className="mt-3 flex flex-wrap items-center gap-3 text-xs">
         <button type="button" className="cg-btn-primary px-4 py-2" onClick={async () => {
           if (await openExternalBrowser(release.url)) setRelease(null);
           else notify("无法打开浏览器");
         }}>下载新版</button>
+        {release.release_url && (
+          <button type="button" className="cg-btn-secondary px-3 py-1.5" onClick={async () => {
+            if (!await openExternalBrowser(release.release_url!)) notify("无法打开浏览器");
+          }}>更新说明</button>
+        )}
         <button type="button" onClick={() => setRelease(null)}>稍后提醒</button>
         <button type="button" onClick={() => {
           localStorage.setItem(skipKey, release.version);

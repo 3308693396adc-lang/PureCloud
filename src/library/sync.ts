@@ -109,6 +109,34 @@ export function collectSyncedFrontendPrefs(): Record<string, string> {
   return out;
 }
 
+function mergeIngestTargetMemoryPref(
+  localRaw: string | null | undefined,
+  incomingRaw: string,
+): string {
+  if (!localRaw || !localRaw.trim()) return incomingRaw;
+  try {
+    const local = JSON.parse(localRaw) as { last?: unknown; updatedAt?: unknown };
+    const incoming = JSON.parse(incomingRaw) as { last?: unknown; updatedAt?: unknown };
+    const localHas = typeof local?.last === "string" && local.last.trim().length > 0;
+    const incomingHas = typeof incoming?.last === "string" && incoming.last.trim().length > 0;
+    if (!localHas) return incomingRaw;
+    if (!incomingHas) return localRaw;
+    const localTs =
+      typeof local.updatedAt === "number" && Number.isFinite(local.updatedAt) && local.updatedAt > 0
+        ? Math.floor(local.updatedAt)
+        : 0;
+    const incomingTs =
+      typeof incoming.updatedAt === "number" &&
+      Number.isFinite(incoming.updatedAt) &&
+      incoming.updatedAt > 0
+        ? Math.floor(incoming.updatedAt)
+        : 0;
+    return incomingTs > localTs ? incomingRaw : localRaw;
+  } catch {
+    return localRaw;
+  }
+}
+
 export function applySyncedFrontendPrefs(
   prefs?: Record<string, string> | null,
   extra?: { theme_mode?: string; ink_color?: string } | null,
@@ -139,6 +167,15 @@ export function applySyncedFrontendPrefs(
   if (typeof localStorage !== "undefined") {
     for (const [key, val] of Object.entries(merged)) {
       try {
+        if (key === "cg_ingest_last_target_v1") {
+          const existing = localStorage.getItem(key);
+          const winner = mergeIngestTargetMemoryPref(existing, val);
+          if (winner && winner !== existing) {
+            localStorage.setItem(key, winner);
+            changed = true;
+          }
+          continue;
+        }
         if (localStorage.getItem(key) !== val) {
           localStorage.setItem(key, val);
           changed = true;

@@ -1,6 +1,6 @@
 [package]
 name = "cloudglass"
-version = "1.0.0"
+version = "1.0.1"
 description = "PureCloud open source client for Windows and Android"
 authors = ["PureCloud copyright holder(s)"]
 license = "AGPL-3.0-only"

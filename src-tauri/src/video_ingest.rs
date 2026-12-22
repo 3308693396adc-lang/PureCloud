@@ -76,6 +76,12 @@ pub struct VideoQualityOption {
     pub label: String,
     pub height: u32,
     pub estimated_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumbnail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_secs: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1374,6 +1380,8 @@ struct DouyinCapturePayload {
     pub thumbnail: String,
     #[serde(default)]
     pub streams: Vec<DouyinStreamVariant>,
+    #[serde(default)]
+    pub aweme_detail: Option<serde_json::Value>,
 }
 
 #[cfg(not(target_os = "android"))]
@@ -1384,6 +1392,7 @@ struct CachedDouyinMedia {
     pub duration_secs: Option<f64>,
     pub thumbnail_url: String,
     pub streams: Vec<DouyinStreamVariant>,
+    pub aweme_detail: Option<serde_json::Value>,
     pub cached_at: std::time::Instant,
 }
 
@@ -1433,7 +1442,62 @@ const DOUYIN_CAPTURE_INIT_JS: &str = r#"
   }
 
   function extractFromAwemeDetail(detail) {
-    if (!detail || !detail.video) return false;
+    if (!detail) return false;
+    var rawImages = Array.isArray(detail.images)
+      ? detail.images
+      : (detail.image_post_info && Array.isArray(detail.image_post_info.images))
+        ? detail.image_post_info.images
+        : (detail.imagePostInfo && Array.isArray(detail.imagePostInfo.images))
+          ? detail.imagePostInfo.images
+          : null;
+    if (rawImages && rawImages.length > 0) {
+      var compactImages = [];
+      for (var k = 0; k < rawImages.length; k++) {
+        var img = rawImages[k] || {};
+        var entry = {
+          clip_type: img.clip_type,
+          live_photo_type: img.live_photo_type,
+          is_live_photo: img.is_live_photo,
+          media_type: img.media_type,
+          url_list: Array.isArray(img.url_list) ? img.url_list.slice(0, 2) : (Array.isArray(img.urlList) ? img.urlList.slice(0, 2) : [])
+        };
+        if (img.video && typeof img.video === 'object') {
+          var iv = img.video;
+          var pa = iv.play_addr || iv.playAddr || null;
+          var brList = Array.isArray(iv.bit_rate) ? iv.bit_rate.slice(0, 2).map(function(b) {
+            var bpa = b && b.play_addr;
+            return bpa ? { play_addr: { url_list: Array.isArray(bpa.url_list) ? bpa.url_list.slice(0, 2) : [], width: bpa.width, height: bpa.height, data_size: bpa.data_size, uri: bpa.uri } } : null;
+          }).filter(Boolean) : [];
+          entry.video = {
+            width: iv.width,
+            height: iv.height,
+            duration: iv.duration,
+            vid: iv.vid,
+            play_addr: pa ? { url_list: Array.isArray(pa.url_list) ? pa.url_list.slice(0, 2) : (Array.isArray(pa.urlList) ? pa.urlList.slice(0, 2) : []), width: pa.width, height: pa.height, data_size: pa.data_size, uri: pa.uri } : null,
+            bit_rate: brList,
+            cover: iv.cover && Array.isArray(iv.cover.url_list) ? { url_list: iv.cover.url_list.slice(0, 1) } : null
+          };
+        }
+        compactImages.push(entry);
+      }
+      sendCapture({
+        ok: true,
+        title: String(detail.desc || document.title || 'Douyin_Media').trim(),
+        uploader: String((detail.author && detail.author.nickname) || '').trim(),
+        duration_secs: null,
+        thumbnail: '',
+        streams: [],
+        aweme_detail: {
+          aweme_id: detail.aweme_id,
+          aweme_type: detail.aweme_type,
+          desc: detail.desc,
+          author: detail.author ? { nickname: detail.author.nickname } : null,
+          images: compactImages
+        }
+      });
+      return true;
+    }
+    if (!detail.video) return false;
     var streams = [];
     var seen = {};
     if (Array.isArray(detail.video.bit_rate)) {
@@ -1665,7 +1729,7 @@ async fn resolve_douyin_media_via_webview(
     let payload: DouyinCapturePayload = serde_json::from_str(&raw_json)
         .map_err(|e| format!("解析抖音视频流元数据失败: {e}"))?;
 
-    if !payload.ok || payload.streams.is_empty() {
+    if !payload.ok || (payload.streams.is_empty() && payload.aweme_detail.is_none()) {
         if payload.error == "CAPTCHA" {
             return Err(
                 "抖音触发了访问验证，PureCloud 不会绕过验证；请先登录抖音后再试。"
@@ -1688,6 +1752,7 @@ async fn resolve_douyin_media_via_webview(
         duration_secs: payload.duration_secs,
         thumbnail_url: payload.thumbnail.trim().to_string(),
         streams: payload.streams,
+        aweme_detail: payload.aweme_detail,
         cached_at: std::time::Instant::now(),
     };
 
@@ -1828,6 +1893,9 @@ pub async fn inspect_video_url(
                 label: "原始文件".to_string(),
                 height: 1080,
                 estimated_bytes: content_len,
+                media_kind: None,
+                thumbnail: None,
+                duration_secs: None,
             }],
             toolchain,
         });
@@ -1853,6 +1921,34 @@ pub async fn inspect_video_url(
                         if let Ok(dy) =
                             resolve_douyin_media_via_webview(app_handle, &paths, &clean_url).await
                         {
+                            if let Some(ref detail) = dy.aweme_detail {
+                                let aweme_id = crate::mobile_video_engine::extract_douyin_aweme_id(&clean_url)
+                                    .unwrap_or_else(|| "webview".to_string());
+                                if let Ok(native_media) =
+                                    crate::mobile_video_engine::build_douyin_multimodal_media_from_item(
+                                        &aweme_id,
+                                        detail,
+                                        None,
+                                    )
+                                {
+                                    let thumb = fetch_thumbnail_as_data_uri(
+                                        &native_media.thumbnail_url,
+                                        "https://www.douyin.com/",
+                                        &resolved_proxy,
+                                    )
+                                    .await;
+                                    crate::mobile_video_engine::cache_native_media(
+                                        &clean_url,
+                                        native_media.clone(),
+                                    );
+                                    return Ok(crate::mobile_video_engine::build_video_inspect_result(
+                                        &clean_url,
+                                        native_media,
+                                        thumb,
+                                        toolchain,
+                                    ));
+                                }
+                            }
                             let safe_base_name = sanitize_cross_cloud_name(&dy.title);
                             let thumbnail = fetch_thumbnail_as_data_uri(
                                 &dy.thumbnail_url,
@@ -1894,6 +1990,9 @@ pub async fn inspect_video_url(
                                     .copied()
                                     .max()
                                     .filter(|&n| n > 0),
+                                media_kind: None,
+                                thumbnail: None,
+                                duration_secs: None,
                             }];
                             for (&h, &sz) in max_size_by_res.iter().rev() {
                                 let tag = match h {
@@ -1908,6 +2007,9 @@ pub async fn inspect_video_url(
                                     label: tag.to_string(),
                                     height: h,
                                     estimated_bytes: if sz > 0 { Some(sz) } else { None },
+                                    media_kind: None,
+                                    thumbnail: None,
+                                    duration_secs: None,
                                 });
                             }
 
@@ -2228,6 +2330,9 @@ pub(crate) fn build_quality_options_from_formats(formats: &[Value]) -> Vec<Video
         label: "最高画质".to_string(),
         height: 9999,
         estimated_bytes: max_size_by_res.values().copied().max().filter(|&n| n > 0),
+        media_kind: None,
+        thumbnail: None,
+        duration_secs: None,
     }];
 
     for (&h, &sz) in max_size_by_res.iter().rev() {
@@ -2244,6 +2349,9 @@ pub(crate) fn build_quality_options_from_formats(formats: &[Value]) -> Vec<Video
             label: tag.to_string(),
             height: h,
             estimated_bytes: if sz > 0 { Some(sz) } else { None },
+            media_kind: None,
+            thumbnail: None,
+            duration_secs: None,
         });
     }
     out

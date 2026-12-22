@@ -216,6 +216,7 @@ fn resolve(page: &str, id: &str, fx: &Value, syn: &Value) -> Result<CachedNative
         extractor: "X (Twitter)".into(),
         is_overseas: true,
         variants,
+        item_meta: std::collections::HashMap::new(),
         caption_source: Some(CaptionSource::Twitter { direct, masters }),
         cached_at: Instant::now(),
     })

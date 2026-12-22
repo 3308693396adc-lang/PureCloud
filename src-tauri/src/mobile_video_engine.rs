@@ -225,6 +225,12 @@ pub struct NativeStreamVariant {
     pub source: NativeStreamSource,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct NativeMediaItemMeta {
+    pub thumbnail: Option<String>,
+    pub duration_secs: Option<f64>,
+}
+
 #[derive(Debug, Clone)]
 pub struct CachedNativeMedia {
     pub clean_url: String,
@@ -235,8 +241,15 @@ pub struct CachedNativeMedia {
     pub thumbnail_url: String,
     pub is_overseas: bool,
     pub variants: Vec<NativeStreamVariant>,
+    pub item_meta: HashMap<String, NativeMediaItemMeta>,
     caption_source: Option<CaptionSource>,
     pub cached_at: Instant,
+}
+
+pub(crate) fn cache_native_media(clean_url: &str, media: CachedNativeMedia) {
+    if let Ok(mut guard) = native_media_cache().lock() {
+        guard.insert(clean_url.to_string(), media);
+    }
 }
 
 fn native_media_cache() -> &'static StdMutex<HashMap<String, CachedNativeMedia>> {
@@ -766,6 +779,7 @@ async fn resolve_pornhub_native(
         thumbnail_url,
         is_overseas: true,
         variants,
+        item_meta: HashMap::new(),
         caption_source: Some(CaptionSource::Tracks(
             video_captions::pornhub_caption_tracks(&flashvars, &final_page_url)
                 .into_iter().chain(video_captions::webpage_caption_tracks(&html, &final_page_url))
@@ -815,40 +829,561 @@ fn douyin_gallery_page(url: &str) -> bool {
 }
 
 fn douyin_images(item: &Value) -> Option<&Vec<Value>> {
-    ["/images", "/image_post_info/images", "/imagePostInfo/images"]
-        .iter()
-        .find_map(|path| item.pointer(path)?.as_array().filter(|a| !a.is_empty()))
+    [
+        "/images",
+        "/image_post_info/images",
+        "/imagePostInfo/images",
+        "/image_infos",
+        "/slides",
+        "/aweme_detail/images",
+    ]
+    .iter()
+    .find_map(|path| item.pointer(path)?.as_array().filter(|a| !a.is_empty()))
 }
 
-fn douyin_image_variants(images: &[Value]) -> Result<Vec<NativeStreamVariant>, String> {
-    images.iter().enumerate().map(|(index, image)| {
-        let n = index + 1;
-        let url = ["/url_list", "/urlList", "/display_image/url_list", "/displayImage/urlList"]
-            .iter()
-            .filter_map(|path| image.pointer(path)?.as_array())
-            .flatten()
-            .filter_map(Value::as_str)
-            .filter_map(|s| Url::parse(s).ok())
-            .find(|u| matches!(u.scheme(), "https" | "http") && u.host_str().is_some())
-            .ok_or_else(|| format!("抖音图集第 {n} 张缺少图片地址，请重新解析"))?;
-        let path = url.path().to_ascii_lowercase();
-        let ext = ["webp", "png", "gif", "avif", "heic", "jpeg"].into_iter()
-            .find(|ext| path.ends_with(&format!(".{ext}"))).unwrap_or("jpg");
-        Ok(NativeStreamVariant {
-            id: format!("image_{n}"),
-            label: format!("第 {n} 张"),
+fn douyin_has_multimodal_hint(item: &Value) -> bool {
+    if matches!(item.get("aweme_type").and_then(Value::as_u64), Some(2 | 68 | 150)) {
+        return true;
+    }
+    if item
+        .get("is_slides")
+        .or_else(|| item.get("isSlides"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    if item
+        .get("media_type")
+        .or_else(|| item.get("mediaType"))
+        .and_then(Value::as_u64)
+        == Some(4)
+    {
+        return true;
+    }
+    item.get("image_post_info").is_some() || item.get("imagePostInfo").is_some()
+}
+
+fn is_audio_only_media_url(raw: &str) -> bool {
+    Url::parse(raw).is_ok_and(|u| {
+        let lower = u.path().to_ascii_lowercase();
+        lower.ends_with(".mp3")
+            || lower.ends_with(".m4a")
+            || lower.ends_with(".aac")
+            || lower.ends_with(".wav")
+    })
+}
+
+fn is_video_media_url(raw: &str) -> bool {
+    Url::parse(raw).is_ok_and(|u| {
+        let lower = u.path().to_ascii_lowercase();
+        lower.ends_with(".mp4")
+            || lower.ends_with(".m3u8")
+            || lower.ends_with(".mov")
+            || lower.contains("/play/")
+            || lower.contains("/playwm/")
+    })
+}
+
+fn extract_douyin_item_image_url(image: &Value) -> Option<(String, String)> {
+    let url = [
+        "/url_list",
+        "/urlList",
+        "/download_url_list",
+        "/downloadUrlList",
+        "/display_image/url_list",
+        "/displayImage/urlList",
+        "/origin_url/url_list",
+        "/image/url_list",
+    ]
+    .iter()
+    .filter_map(|path| image.pointer(path)?.as_array())
+    .flatten()
+    .filter_map(Value::as_str)
+    .map(|s| s.replace("\\u002F", "/").replace("\\/", "/"))
+    .filter(|s| !is_video_media_url(s) && !is_audio_only_media_url(s))
+    .filter_map(|s| Url::parse(&s).ok())
+    .find(|u| matches!(u.scheme(), "https" | "http") && u.host_str().is_some())?;
+    let path = url.path().to_ascii_lowercase();
+    let ext = ["webp", "png", "gif", "avif", "heic", "jpeg"]
+        .into_iter()
+        .find(|ext| path.ends_with(&format!(".{ext}")))
+        .unwrap_or("jpg");
+    Some((url.to_string(), ext.to_string()))
+}
+
+struct DouyinEmbeddedVideo {
+    url: String,
+    height: u32,
+    estimated_bytes: Option<u64>,
+    duration_secs: Option<f64>,
+    cover_url: Option<String>,
+}
+
+fn extract_douyin_video_object(vid_obj: &Value) -> Option<DouyinEmbeddedVideo> {
+    if !vid_obj.is_object() {
+        return None;
+    }
+    let src_w = vid_obj.get("width").and_then(Value::as_u64).unwrap_or(0) as u32;
+    let src_h = vid_obj.get("height").and_then(Value::as_u64).unwrap_or(0) as u32;
+    let duration_secs = vid_obj
+        .get("duration")
+        .and_then(Value::as_f64)
+        .filter(|&d| d > 0.0)
+        .map(|d| if d > 1000.0 { d / 1000.0 } else { d });
+    let cover_url = [
+        "/cover/url_list/0",
+        "/origin_cover/url_list/0",
+        "/dynamic_cover/url_list/0",
+        "/cover/urlList/0",
+    ]
+    .iter()
+    .find_map(|p| vid_obj.pointer(p).and_then(Value::as_str))
+    .map(|s| s.replace("\\u002F", "/").replace("\\/", "/"))
+    .filter(|s| Url::parse(s).is_ok_and(|u| matches!(u.scheme(), "https" | "http") && u.host_str().is_some()));
+
+    let mut best_candidate: Option<(u32, u64, String)> = None;
+    for br_path in ["/bit_rate", "/bitRate"] {
+        if let Some(bit_rates) = vid_obj.pointer(br_path).and_then(Value::as_array) {
+            for br in bit_rates {
+                let pa = br
+                    .get("play_addr")
+                    .or_else(|| br.get("playAddr"))
+                    .unwrap_or(br);
+                let url_opt = pa
+                    .get("url_list")
+                    .or_else(|| pa.get("urlList"))
+                    .and_then(Value::as_array)
+                    .and_then(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(convert_douyin_watermark_url_to_clean)
+                            .find(|u| {
+                                !is_audio_only_media_url(u)
+                                    && Url::parse(u).is_ok_and(|p| {
+                                        matches!(p.scheme(), "https" | "http")
+                                            && p.host_str().is_some()
+                                    })
+                            })
+                    });
+                if let Some(clean_u) = url_opt {
+                    let w = pa.get("width").and_then(Value::as_u64).unwrap_or(src_w as u64) as u32;
+                    let h = pa.get("height").and_then(Value::as_u64).unwrap_or(src_h as u64) as u32;
+                    let short_edge = if w > 0 && h > 0 { w.min(h) } else { h.max(w) };
+                    let sz = pa
+                        .get("data_size")
+                        .or_else(|| pa.get("dataSize"))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let replace = best_candidate
+                        .as_ref()
+                        .is_none_or(|(bh, bsz, _)| (short_edge, sz) > (*bh, *bsz));
+                    if replace {
+                        best_candidate = Some((short_edge, sz, clean_u));
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some((short_edge, sz, url)) = best_candidate {
+        return Some(DouyinEmbeddedVideo {
+            url,
+            height: short_edge,
+            estimated_bytes: (sz > 0).then_some(sz),
+            duration_secs,
+            cover_url,
+        });
+    }
+
+    for list_path in [
+        "/play_addr/url_list",
+        "/playAddr/urlList",
+        "/play_addr_h264/url_list",
+        "/download_addr/url_list",
+        "/url_list",
+    ] {
+        if let Some(arr) = vid_obj.pointer(list_path).and_then(Value::as_array) {
+            if let Some(clean_u) = arr
+                .iter()
+                .filter_map(Value::as_str)
+                .map(convert_douyin_watermark_url_to_clean)
+                .find(|u| {
+                    !is_audio_only_media_url(u)
+                        && Url::parse(u).is_ok_and(|p| {
+                            matches!(p.scheme(), "https" | "http") && p.host_str().is_some()
+                        })
+                })
+            {
+                let pa = vid_obj
+                    .get("play_addr")
+                    .or_else(|| vid_obj.get("playAddr"))
+                    .unwrap_or(vid_obj);
+                let w = pa.get("width").and_then(Value::as_u64).unwrap_or(src_w as u64) as u32;
+                let h = pa.get("height").and_then(Value::as_u64).unwrap_or(src_h as u64) as u32;
+                let short_edge = if w > 0 && h > 0 { w.min(h) } else { h.max(w) };
+                let sz = pa
+                    .get("data_size")
+                    .or_else(|| pa.get("dataSize"))
+                    .and_then(Value::as_u64)
+                    .filter(|&n| n > 0);
+                return Some(DouyinEmbeddedVideo {
+                    url: clean_u,
+                    height: short_edge,
+                    estimated_bytes: sz,
+                    duration_secs,
+                    cover_url,
+                });
+            }
+        }
+    }
+
+    let uri = vid_obj
+        .pointer("/play_addr/uri")
+        .or_else(|| vid_obj.pointer("/playAddr/uri"))
+        .or_else(|| vid_obj.get("vid"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.ends_with(".mp3") && !s.ends_with(".m4a") && !s.starts_with("http"));
+    if let Some(video_id) = uri {
+        let short_edge = if src_w > 0 && src_h > 0 {
+            src_w.min(src_h)
+        } else {
+            src_h.max(src_w)
+        };
+        return Some(DouyinEmbeddedVideo {
+            url: format!(
+                "https://aweme.snssdk.com/aweme/v1/play/?video_id={}&ratio=1080p&line=0",
+                crate::storage::percent_encode_component(video_id)
+            ),
+            height: short_edge,
+            estimated_bytes: None,
+            duration_secs,
+            cover_url,
+        });
+    }
+
+    None
+}
+
+fn extract_douyin_entry_video(entry: &Value) -> Option<DouyinEmbeddedVideo> {
+    for key in ["video", "video_info", "videoInfo", "live_photo_video", "livePhotoVideo"] {
+        if let Some(vid_obj) = entry.get(key) {
+            if let Some(found) = extract_douyin_video_object(vid_obj) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+fn douyin_entry_expects_video(entry: &Value) -> bool {
+    let clip_type = entry
+        .get("clip_type")
+        .or_else(|| entry.get("clipType"))
+        .and_then(Value::as_u64);
+    let live_photo_type = entry
+        .get("live_photo_type")
+        .or_else(|| entry.get("livePhotoType"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let is_live = entry
+        .get("is_live_photo")
+        .or_else(|| entry.get("isLivePhoto"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let media_type = entry
+        .get("media_type")
+        .or_else(|| entry.get("mediaType"))
+        .and_then(Value::as_u64);
+    matches!(clip_type, Some(2 | 3)) || live_photo_type > 0 || is_live || media_type == Some(4)
+}
+
+fn douyin_images_missing_expected_video(images: &[Value]) -> bool {
+    images
+        .iter()
+        .any(|entry| douyin_entry_expects_video(entry) && extract_douyin_entry_video(entry).is_none())
+}
+
+fn douyin_multimodal_variants(
+    item: &Value,
+    images: &[Value],
+    cookie_header: Option<String>,
+) -> Result<(Vec<NativeStreamVariant>, HashMap<String, NativeMediaItemMeta>, String), String> {
+    enum RawSlide {
+        Image {
+            index: usize,
+            url: String,
+            ext: String,
+            is_live_still: bool,
+        },
+        Video {
+            index: usize,
+            video: DouyinEmbeddedVideo,
+            fallback_thumb: Option<String>,
+            is_live_video: bool,
+        },
+    }
+
+    let mut slides: Vec<RawSlide> = Vec::new();
+    let mut has_video_item = false;
+    let mut has_image_item = false;
+
+    for (idx, entry) in images.iter().enumerate() {
+        let n = idx + 1;
+        let image_opt = extract_douyin_item_image_url(entry);
+        let video_opt = extract_douyin_entry_video(entry);
+        let clip_type = entry
+            .get("clip_type")
+            .or_else(|| entry.get("clipType"))
+            .and_then(Value::as_u64);
+        let live_photo_type = entry
+            .get("live_photo_type")
+            .or_else(|| entry.get("livePhotoType"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let is_live_flag = entry
+            .get("is_live_photo")
+            .or_else(|| entry.get("isLivePhoto"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let media_type = entry
+            .get("media_type")
+            .or_else(|| entry.get("mediaType"))
+            .and_then(Value::as_u64);
+
+        match (image_opt, video_opt) {
+            (Some((url, ext)), None) => {
+                has_image_item = true;
+                slides.push(RawSlide::Image {
+                    index: n,
+                    url,
+                    ext,
+                    is_live_still: false,
+                });
+            }
+            (img_opt, Some(video)) => {
+                let is_pure_video = clip_type == Some(3)
+                    || media_type == Some(4)
+                    || img_opt.is_none();
+                let is_live_photo = !is_pure_video
+                    && (clip_type == Some(2) || live_photo_type > 0 || is_live_flag);
+                let is_long_video = !is_pure_video
+                    && !is_live_photo
+                    && video.duration_secs.unwrap_or(0.0) >= 4.0;
+                let fallback_thumb = img_opt.as_ref().map(|(u, _)| u.clone());
+
+                has_video_item = true;
+                slides.push(RawSlide::Video {
+                    index: n,
+                    video,
+                    fallback_thumb,
+                    is_live_video: is_live_photo,
+                });
+
+                if !is_pure_video && !is_long_video {
+                    if let Some((url, ext)) = img_opt {
+                        has_image_item = true;
+                        slides.push(RawSlide::Image {
+                            index: n,
+                            url,
+                            ext,
+                            is_live_still: is_live_photo,
+                        });
+                    }
+                }
+            }
+            (None, None) => {
+                return Err(format!("抖音图集第 {n} 项缺少有效图片或视频地址，请重新解析"));
+            }
+        }
+    }
+
+    // 兜底：若 images 仅含静态图，但顶层 item.video 为非纯图集占位的独立有效视频（如非 aweme_type 68/2），同时暴露该视频供选择
+    let aweme_type = item.get("aweme_type").and_then(Value::as_u64);
+    if !has_video_item && !matches!(aweme_type, Some(2 | 68)) {
+        if let Some(top_vid_obj) = item.get("video") {
+            let w = top_vid_obj.get("width").and_then(Value::as_u64).unwrap_or(0);
+            let h = top_vid_obj.get("height").and_then(Value::as_u64).unwrap_or(0);
+            let dur = top_vid_obj.get("duration").and_then(Value::as_f64).unwrap_or(0.0);
+            if w > 0 && h > 0 && dur > 0.0 {
+                if let Some(video) = extract_douyin_video_object(top_vid_obj) {
+                    has_video_item = true;
+                    slides.push(RawSlide::Video {
+                        index: images.len() + 1,
+                        video,
+                        fallback_thumb: None,
+                        is_live_video: false,
+                    });
+                }
+            }
+        }
+    }
+
+    let is_multimodal = has_video_item && (has_image_item || slides.len() > 1);
+    let mut variants: Vec<NativeStreamVariant> = Vec::with_capacity(slides.len());
+    let mut item_meta: HashMap<String, NativeMediaItemMeta> = HashMap::new();
+    let mut primary_thumb = String::new();
+
+    for slide in slides {
+        match slide {
+            RawSlide::Image {
+                index,
+                url,
+                ext,
+                is_live_still,
+            } => {
+                if primary_thumb.is_empty() {
+                    primary_thumb = url.clone();
+                }
+                let id = format!("image_{index}");
+                let label = if is_live_still {
+                    format!("第 {index} 项 · 实况照片")
+                } else if is_multimodal || has_video_item {
+                    format!("第 {index} 项 · 照片")
+                } else {
+                    format!("第 {index} 张")
+                };
+                item_meta.insert(
+                    id.clone(),
+                    NativeMediaItemMeta {
+                        thumbnail: Some(url.clone()),
+                        duration_secs: None,
+                    },
+                );
+                variants.push(NativeStreamVariant {
+                    id,
+                    label,
+                    height: 0,
+                    is_audio_only: false,
+                    ext,
+                    estimated_bytes: None,
+                    source: NativeStreamSource::DirectHttp {
+                        url,
+                        referer: "https://www.douyin.com/".into(),
+                        user_agent: IOS_SAFARI_UA.into(),
+                        cookie_header: None,
+                    },
+                });
+            }
+            RawSlide::Video {
+                index,
+                video,
+                fallback_thumb,
+                is_live_video,
+            } => {
+                let thumb = video.cover_url.or(fallback_thumb);
+                if primary_thumb.is_empty() {
+                    if let Some(ref t) = thumb {
+                        primary_thumb = t.clone();
+                    }
+                }
+                let id = format!("slide_video_{index}");
+                let res_tag = if video.height > 0 {
+                    let (_, q_label) = quality_bucket_and_label(video.height.max(360));
+                    format!(" · {q_label}")
+                } else {
+                    String::new()
+                };
+                let label = if is_live_video {
+                    format!("第 {index} 项 · 实况视频{res_tag}")
+                } else {
+                    format!("第 {index} 项 · 视频{res_tag}")
+                };
+                item_meta.insert(
+                    id.clone(),
+                    NativeMediaItemMeta {
+                        thumbnail: thumb,
+                        duration_secs: video.duration_secs,
+                    },
+                );
+                variants.push(NativeStreamVariant {
+                    id,
+                    label,
+                    height: video.height.max(720),
+                    is_audio_only: false,
+                    ext: "mp4".into(),
+                    estimated_bytes: video.estimated_bytes,
+                    source: NativeStreamSource::DirectHttp {
+                        url: video.url,
+                        referer: "https://www.douyin.com/".into(),
+                        user_agent: IOS_SAFARI_UA.into(),
+                        cookie_header: cookie_header.clone(),
+                    },
+                });
+            }
+        }
+    }
+
+    if let Some(music_u) = item
+        .pointer("/music/play_url/url_list/0")
+        .or_else(|| item.pointer("/music/play_url/uri"))
+        .and_then(|v| v.as_str())
+        .filter(|s| s.starts_with("http"))
+    {
+        let clean_m = convert_douyin_watermark_url_to_clean(music_u);
+        variants.push(NativeStreamVariant {
+            id: "audio_m4a".to_string(),
+            label: "作品原声配乐".to_string(),
             height: 0,
-            is_audio_only: false,
-            ext: ext.into(),
+            is_audio_only: true,
+            ext: if clean_m.to_ascii_lowercase().contains(".mp3") {
+                "mp3".to_string()
+            } else {
+                "m4a".to_string()
+            },
             estimated_bytes: None,
             source: NativeStreamSource::DirectHttp {
-                url: url.to_string(),
-                referer: "https://www.douyin.com/".into(),
-                user_agent: IOS_SAFARI_UA.into(),
-                cookie_header: None,
+                url: clean_m,
+                referer: "https://www.douyin.com/".to_string(),
+                user_agent: IOS_SAFARI_UA.to_string(),
+                cookie_header,
             },
-        })
-    }).collect()
+        });
+    }
+
+    Ok((variants, item_meta, primary_thumb))
+}
+
+#[cfg(test)]
+fn douyin_image_variants(images: &[Value]) -> Result<Vec<NativeStreamVariant>, String> {
+    let dummy = serde_json::json!({"aweme_type": 68});
+    let (variants, _, _) = douyin_multimodal_variants(&dummy, images, None)?;
+    Ok(variants.into_iter().filter(|v| !v.is_audio_only).collect())
+}
+
+pub(crate) fn build_douyin_multimodal_media_from_item(
+    aweme_id: &str,
+    item: &Value,
+    cookie_header: Option<String>,
+) -> Result<CachedNativeMedia, String> {
+    let images = douyin_images(item)
+        .ok_or_else(|| "抖音图集未返回图片列表，请刷新授权或稍后重试".to_string())?;
+    let (variants, item_meta, thumb) = douyin_multimodal_variants(item, images, cookie_header)?;
+    let title = item
+        .get("desc")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("抖音_{aweme_id}"));
+    let uploader = item
+        .pointer("/author/nickname")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    Ok(CachedNativeMedia {
+        clean_url: format!("https://www.douyin.com/note/{aweme_id}"),
+        title,
+        uploader,
+        extractor: "Douyin".to_string(),
+        duration_secs: None,
+        thumbnail_url: thumb,
+        is_overseas: false,
+        variants,
+        item_meta,
+        caption_source: None,
+        cached_at: Instant::now(),
+    })
 }
 
 fn image_extension(bytes: &[u8]) -> Option<&'static str> {
@@ -948,67 +1483,136 @@ async fn resolve_douyin_native(
 
     let video_page = format!("https://www.iesdouyin.com/share/video/{aweme_id}/");
     let slides_page = format!("https://www.iesdouyin.com/share/slides/{aweme_id}/");
+    let note_page = format!("https://www.iesdouyin.com/share/note/{aweme_id}/");
     let mut share_url = video_page.clone();
     let mut matched_item: Option<Value> = None;
     let mut filter_reason: Option<String> = None;
 
-    // 最多重试 3 次：首次请求让服务端下发 ttwid Cookie，后续请求即可稳定拿回完整 _ROUTER_DATA
-    for attempt in 0..3 {
-        if gallery_page {
-            share_url = if attempt == 1 { video_page.clone() } else { slides_page.clone() };
-        }
-        let Ok(resp) = client
-            .get(&share_url)
-            .header(reqwest::header::REFERER, "https://www.douyin.com/")
-            .header(
-                reqwest::header::ACCEPT,
-                "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    let fetch_page_item = |target_url: String| {
+        let req_client = client.clone();
+        async move {
+            let resp = tokio::time::timeout(
+                Duration::from_secs(7),
+                req_client
+                    .get(&target_url)
+                    .header(reqwest::header::REFERER, "https://www.douyin.com/")
+                    .header(
+                        reqwest::header::ACCEPT,
+                        "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                    )
+                    .header(reqwest::header::ACCEPT_LANGUAGE, "zh-CN,zh;q=0.9")
+                    .send(),
             )
-            .header(reqwest::header::ACCEPT_LANGUAGE, "zh-CN,zh;q=0.9")
-            .send()
             .await
-        else {
-            if attempt < 2 {
-                tokio::time::sleep(Duration::from_millis(250)).await;
-                continue;
-            }
-            return Err("直连抖音分享页失败，请检查网络连接".to_string());
-        };
-
-        let Ok(html) = resp.text().await else {
-            continue;
-        };
-
-        if let Some(router_json) = extract_douyin_router_json(&html) {
+            .ok()?
+            .ok()?;
+            let html = tokio::time::timeout(Duration::from_secs(6), resp.text())
+                .await
+                .ok()?
+                .ok()?;
+            let router_json = extract_douyin_router_json(&html)?;
             if let Some(res) = find_douyin_video_info_res(&router_json) {
                 if let Some(first_item) = res.pointer("/item_list/0").filter(|v| v.is_object()) {
-                    if gallery_page && douyin_images(first_item).is_none() {
-                        continue;
-                    }
-                    matched_item = Some(first_item.clone());
-                    break;
+                    return Some(Ok(first_item.clone()));
                 }
-                filter_reason = res
+                if let Some(reason) = res
                     .pointer("/filter_list/0/detail_msg")
                     .or_else(|| res.pointer("/filter_list/0/filter_reason"))
                     .and_then(|v| v.as_str())
                     .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty());
-                if filter_reason.is_some() {
+                    .filter(|s| !s.is_empty())
+                {
+                    return Some(Err(reason));
+                }
+            }
+            find_douyin_aweme_node(&router_json).map(|n| Ok(n.clone()))
+        }
+    };
+
+    // 最多重试 3~4 次：首次请求让服务端下发 ttwid Cookie，后续请求即可稳定拿回完整 _ROUTER_DATA
+    let attempts: Vec<String> = if gallery_page {
+        vec![
+            slides_page.clone(),
+            note_page.clone(),
+            video_page.clone(),
+            slides_page.clone(),
+        ]
+    } else {
+        vec![video_page.clone(), video_page.clone(), video_page.clone()]
+    };
+
+    for (attempt, candidate_url) in attempts.iter().enumerate() {
+        share_url = candidate_url.clone();
+        match fetch_page_item(candidate_url.clone()).await {
+            Some(Ok(found)) => {
+                if gallery_page && douyin_images(&found).is_none() {
+                    if matched_item.is_none() {
+                        matched_item = Some(found);
+                    }
+                    continue;
+                }
+                matched_item = Some(found);
+                break;
+            }
+            Some(Err(reason)) => {
+                filter_reason = Some(reason);
+                if !gallery_page {
                     break;
                 }
             }
-            if let Some(node) = find_douyin_aweme_node(&router_json) {
-                if gallery_page && douyin_images(node).is_none() {
-                    continue;
-                }
-                matched_item = Some(node.clone());
-                break;
-            }
+            None => {}
         }
-
-        if attempt < 2 {
+        if attempt + 1 < attempts.len() {
             tokio::time::sleep(Duration::from_millis(220)).await;
+        }
+    }
+
+    // 关键：抖音多模态（图文+视频混排 / 实况图文）短链常跳转至 /share/video/{id}/ 且该页可能隐去或裁剪 images 列表。
+    // 当 video 页未拿到 images（或拿到的 images 中实况/视频项缺失内嵌 video 流）时，自动轻量探测 /share/slides/ 与 /share/note/。
+    let needs_slides_probe = match matched_item.as_ref() {
+        Some(item) => {
+            douyin_images(item).is_none()
+                || douyin_images(item).is_some_and(|imgs| douyin_images_missing_expected_video(imgs))
+        }
+        None => !gallery_page && filter_reason.is_none(),
+    };
+
+    if needs_slides_probe {
+        let probe_urls: Vec<String> = if matched_item.as_ref().is_some_and(douyin_has_multimodal_hint) {
+            vec![slides_page.clone(), note_page.clone()]
+        } else {
+            vec![slides_page.clone()]
+        };
+        for probe_url in probe_urls {
+            if let Some(Ok(slides_item)) = fetch_page_item(probe_url.clone()).await {
+                if let Some(new_images) = douyin_images(&slides_item) {
+                    let existing_missing = matched_item
+                        .as_ref()
+                        .and_then(douyin_images)
+                        .map(|imgs| douyin_images_missing_expected_video(imgs))
+                        .unwrap_or(true);
+                    let new_better = matched_item.as_ref().and_then(douyin_images).is_none()
+                        || (existing_missing && !douyin_images_missing_expected_video(new_images));
+                    if new_better {
+                        let mut merged = slides_item;
+                        if let (Some(prev), Some(obj)) = (matched_item.as_ref(), merged.as_object_mut()) {
+                            if !obj.contains_key("music") {
+                                if let Some(m) = prev.get("music") {
+                                    obj.insert("music".to_string(), m.clone());
+                                }
+                            }
+                            if !obj.contains_key("desc") {
+                                if let Some(d) = prev.get("desc") {
+                                    obj.insert("desc".to_string(), d.clone());
+                                }
+                            }
+                        }
+                        share_url = probe_url;
+                        matched_item = Some(merged);
+                        break;
+                    }
+                }
+            }
         }
     }
 
@@ -1025,6 +1629,17 @@ async fn resolve_douyin_native(
         }
     };
 
+    let ck = cookie_header_from_jar(&jar, &share_url);
+
+    if douyin_images(&item).is_some() {
+        return build_douyin_multimodal_media_from_item(&aweme_id, &item, ck);
+    }
+    if matches!(item.get("aweme_type").and_then(Value::as_u64), Some(68 | 150))
+        || gallery_page
+    {
+        return Err("抖音图集未返回图片列表，请刷新授权或稍后重试".into());
+    }
+
     let title = item
         .get("desc")
         .and_then(|v| v.as_str())
@@ -1037,33 +1652,6 @@ async fn resolve_douyin_native(
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-
-    let ck = cookie_header_from_jar(&jar, &share_url);
-
-    if let Some(images) = douyin_images(&item) {
-        let variants = douyin_image_variants(images)?;
-        let thumb = match &variants[0].source {
-            NativeStreamSource::DirectHttp { url, .. } => url.clone(),
-            _ => unreachable!(),
-        };
-        return Ok(CachedNativeMedia {
-            clean_url: format!("https://www.douyin.com/note/{aweme_id}"),
-            title,
-            uploader,
-            extractor: "Douyin".to_string(),
-            duration_secs: None,
-            thumbnail_url: thumb,
-            is_overseas: false,
-            variants,
-            caption_source: None,
-            cached_at: Instant::now(),
-        });
-    }
-    if matches!(item.get("aweme_type").and_then(Value::as_u64), Some(68 | 150))
-        || gallery_page
-    {
-        return Err("抖音图集未返回图片列表，请刷新授权或稍后重试".into());
-    }
 
     let raw_dur = item.pointer("/video/duration").and_then(|v| v.as_f64());
     let duration_secs = raw_dur.map(|d| if d > 1000.0 { d / 1000.0 } else { d });
@@ -1311,6 +1899,7 @@ async fn resolve_douyin_native(
         thumbnail_url,
         is_overseas: false,
         variants,
+        item_meta: HashMap::new(),
         caption_source: Some(CaptionSource::Tracks(
             video_captions::douyin_caption_tracks(&item, "https://www.douyin.com/"),
         )),
@@ -1530,6 +2119,7 @@ async fn resolve_kuaishou_native(
                                             thumbnail_url: thumb,
                                             is_overseas: false,
                                             variants,
+                                            item_meta: HashMap::new(),
                                             caption_source: None,
                                             cached_at: Instant::now(),
                                         });
@@ -1702,6 +2292,7 @@ async fn resolve_kuaishou_native(
         thumbnail_url: thumb,
         is_overseas: false,
         variants,
+        item_meta: HashMap::new(),
         caption_source: None,
         cached_at: Instant::now(),
     })
@@ -1913,6 +2504,7 @@ async fn resolve_xiaohongshu_page(
         thumbnail_url,
         is_overseas: false,
         variants,
+        item_meta: HashMap::new(),
         caption_source: Some(CaptionSource::Tracks(caption_tracks)),
         cached_at: Instant::now(),
     })
@@ -2082,6 +2674,7 @@ async fn resolve_weibo_native(
                                 thumbnail_url: thumb,
                                 is_overseas: false,
                                 variants,
+                                item_meta: HashMap::new(),
                                 caption_source: None,
                                 cached_at: Instant::now(),
                             });
@@ -2274,6 +2867,7 @@ async fn resolve_tiktok_native(
         thumbnail_url,
         is_overseas: true,
         variants,
+        item_meta: HashMap::new(),
         caption_source: Some(CaptionSource::Tracks(
             video_captions::douyin_caption_tracks(item, &final_url),
         )),
@@ -2411,6 +3005,7 @@ async fn resolve_tiktok_via_tikwm(
         thumbnail_url,
         is_overseas: true,
         variants,
+        item_meta: HashMap::new(),
         caption_source: None,
         cached_at: Instant::now(),
     })
@@ -2698,6 +3293,7 @@ async fn resolve_bilibili_native(
         thumbnail_url,
         is_overseas: false,
         variants,
+        item_meta: HashMap::new(),
         caption_source: Some(CaptionSource::Bilibili { bvid, cid }),
         cached_at: Instant::now(),
     })
@@ -4017,6 +4613,7 @@ async fn resolve_youtube_authenticated(
         thumbnail_url,
         is_overseas: true,
         variants,
+        item_meta: HashMap::new(),
         caption_source: Some(CaptionSource::Tracks(
             video_captions::merge_youtube_caption_tracks(
                 video_captions::youtube_caption_tracks(&info),
@@ -4459,6 +5056,7 @@ pub(crate) async fn resolve_youtube_native_with_options(
         thumbnail_url,
         is_overseas: true,
         variants,
+        item_meta: HashMap::new(),
         caption_source: Some(CaptionSource::Tracks(video_captions::youtube_caption_tracks(&info))),
         cached_at: Instant::now(),
     })
@@ -4999,6 +5597,7 @@ async fn resolve_generic_webpage_native(
         thumbnail_url,
         is_overseas,
         variants,
+        item_meta: HashMap::new(),
         caption_source: Some(CaptionSource::Tracks(caption_tracks)),
         cached_at: Instant::now(),
     })
@@ -5214,44 +5813,70 @@ pub fn decrypt_aes128_cbc_pkcs7(
 // 对外暴露入口：统一解析元数据 + 提交原生流式入盘任务
 // ============================================================================
 
-pub async fn inspect_video_native(
+pub(crate) fn build_video_inspect_result(
     clean_url: &str,
-    is_overseas: bool,
-    paths: &AppPaths,
-    resolved_proxy: &ResolvedProxy,
-) -> Result<VideoInspectResult, String> {
-    let media = resolve_and_cache_native_media(clean_url, is_overseas, paths, resolved_proxy).await?;
-    let toolchain = check_media_toolchain(paths);
+    media: CachedNativeMedia,
+    thumbnail: String,
+    toolchain: crate::video_ingest::MediaToolchainStatus,
+) -> VideoInspectResult {
     let safe_base_name = sanitize_cross_cloud_name(&media.title);
-    let thumbnail =
-        fetch_thumbnail_data_uri_pub(&media.thumbnail_url, clean_url, resolved_proxy).await;
-
     let video_vars: Vec<&NativeStreamVariant> = media
         .variants
         .iter()
         .filter(|v| !v.is_audio_only)
         .collect();
 
-    let mut qualities = vec![VideoQualityOption {
-        id: "best".to_string(),
-        label: "最高画质".to_string(),
-        height: 9999,
-        estimated_bytes: video_vars.first().and_then(|v| v.estimated_bytes),
-    }];
+    let is_multimodal_collection = video_vars
+        .iter()
+        .any(|v| v.id.starts_with("image_") || v.id.starts_with("slide_video_"));
 
-    if video_vars.first().is_some_and(|v| v.id.starts_with("image_")) {
-        qualities.clear();
-    }
+    let mut qualities = if is_multimodal_collection {
+        Vec::with_capacity(video_vars.len())
+    } else {
+        vec![VideoQualityOption {
+            id: "best".to_string(),
+            label: "最高画质".to_string(),
+            height: 9999,
+            estimated_bytes: video_vars.first().and_then(|v| v.estimated_bytes),
+            media_kind: None,
+            thumbnail: None,
+            duration_secs: None,
+        }]
+    };
+
     for v in video_vars {
+        let media_kind = if v.id.starts_with("image_") {
+            Some("image".to_string())
+        } else if v.id.starts_with("slide_video_") {
+            Some("video".to_string())
+        } else {
+            None
+        };
+        let meta = media.item_meta.get(&v.id);
+        let item_thumb = meta
+            .and_then(|m| m.thumbnail.clone())
+            .or_else(|| {
+                if v.id.starts_with("image_") {
+                    match &v.source {
+                        NativeStreamSource::DirectHttp { url, .. } => Some(url.clone()),
+                        _ => None,
+                    }
+                } else {
+                    None
+                }
+            });
         qualities.push(VideoQualityOption {
             id: v.id.clone(),
             label: v.label.clone(),
             height: v.height,
             estimated_bytes: v.estimated_bytes,
+            media_kind,
+            thumbnail: item_thumb,
+            duration_secs: meta.and_then(|m| m.duration_secs),
         });
     }
 
-    Ok(VideoInspectResult {
+    VideoInspectResult {
         url: clean_url.to_string(),
         title: media.title,
         safe_base_name,
@@ -5263,7 +5888,20 @@ pub async fn inspect_video_native(
         is_overseas: media.is_overseas,
         qualities,
         toolchain,
-    })
+    }
+}
+
+pub async fn inspect_video_native(
+    clean_url: &str,
+    is_overseas: bool,
+    paths: &AppPaths,
+    resolved_proxy: &ResolvedProxy,
+) -> Result<VideoInspectResult, String> {
+    let media = resolve_and_cache_native_media(clean_url, is_overseas, paths, resolved_proxy).await?;
+    let toolchain = check_media_toolchain(paths);
+    let thumbnail =
+        fetch_thumbnail_data_uri_pub(&media.thumbnail_url, clean_url, resolved_proxy).await;
+    Ok(build_video_inspect_result(clean_url, media, thumbnail, toolchain))
 }
 
 async fn resolve_and_cache_native_media(
@@ -5540,6 +6178,7 @@ async fn resolve_telegram_native(
                 cookie_header: ck,
             },
         }],
+        item_meta: HashMap::new(),
         caption_source: None,
         cached_at: Instant::now(),
     })
@@ -5569,6 +6208,17 @@ fn select_variant_for_spec(
             let video_only: Vec<&NativeStreamVariant> =
                 media.variants.iter().filter(|v| !v.is_audio_only && !v.id.starts_with("image_")).collect();
             let q = quality_id.trim();
+            if q.starts_with("image_") {
+                return Err("所选项为图片而非视频，请重新选择后保存".to_string());
+            }
+            if q.starts_with("slide_video_") {
+                return video_only
+                    .iter()
+                    .copied()
+                    .find(|v| v.id == q)
+                    .cloned()
+                    .ok_or_else(|| "多模态作品内容已变化，请重新解析后选择视频".to_string());
+            }
             // 1. 优先精确命中 variant.id（兼容 original / 1080_hevc / 720_H.265 / img_1 等）
             if !q.is_empty() && q != "best" {
                 if let Some(exact) = video_only.iter().copied().find(|v| v.id == q) {
@@ -5615,6 +6265,8 @@ pub async fn submit_video_native_job(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| media.title.clone());
     let suffix = if let Some(index) = chosen_variant.id.strip_prefix("image_") {
+        format!("_{index:0>3}.{}", chosen_variant.ext)
+    } else if let Some(index) = chosen_variant.id.strip_prefix("slide_video_") {
         format!("_{index:0>3}.{}", chosen_variant.ext)
     } else {
         format!(".{}", chosen_variant.ext)
@@ -6842,7 +7494,7 @@ mod tests {
         let media = CachedNativeMedia {
             clean_url: String::new(), title: String::new(), uploader: String::new(),
             extractor: "Douyin".into(), duration_secs: None, thumbnail_url: String::new(),
-            is_overseas: false, variants, caption_source: None, cached_at: Instant::now(),
+            is_overseas: false, variants, item_meta: HashMap::new(), caption_source: None, cached_at: Instant::now(),
         };
         assert_eq!(select_variant_for_spec(&media, VideoIngestSpec::Image, "image_2").unwrap().id, "image_2");
         assert!(select_variant_for_spec(&media, VideoIngestSpec::Image, "image_3").is_err());
@@ -6852,6 +7504,114 @@ mod tests {
         assert_eq!(image_extension(b"0000ftypisom"), None);
         assert_eq!(image_extension(b"<html>error"), None);
         assert!(douyin_images(&serde_json::json!({"images":[],"video":{}})).is_none());
+    }
+
+    #[test]
+    fn test_pc_bug_032_douyin_multimodal_photo_and_video_selection() {
+        // 典型抖音多模态作品：第 1 项是照片，第 2 项是混排视频 (clip_type=3)，第 3 项是实况图 (clip_type=2)
+        let multimodal_item = serde_json::json!({
+            "aweme_id": "7499999999999999999",
+            "aweme_type": 68,
+            "desc": "旅行混排日记",
+            "author": { "nickname": "测试作者" },
+            "images": [
+                {
+                    "clip_type": 1,
+                    "url_list": ["https://cdn.example/photo1.jpg"]
+                },
+                {
+                    "clip_type": 3,
+                    "url_list": ["https://cdn.example/video2_cover.webp"],
+                    "video": {
+                        "width": 1080,
+                        "height": 1920,
+                        "duration": 12500,
+                        "play_addr": {
+                            "url_list": ["https://cdn.example/playwm/clip2.mp4"],
+                            "data_size": 4500000
+                        }
+                    }
+                },
+                {
+                    "clip_type": 2,
+                    "url_list": ["https://cdn.example/live3.webp"],
+                    "video": {
+                        "width": 720,
+                        "height": 1280,
+                        "duration": 2400,
+                        "play_addr": {
+                            "url_list": ["https://cdn.example/playwm/live3.mp4"],
+                            "data_size": 880000
+                        }
+                    }
+                }
+            ]
+        });
+
+        let media = build_douyin_multimodal_media_from_item(
+            "7499999999999999999",
+            &multimodal_item,
+            None,
+        )
+        .expect("should parse multimodal douyin item");
+
+        let inspect = build_video_inspect_result(
+            "https://www.douyin.com/video/7499999999999999999",
+            media.clone(),
+            String::new(),
+            crate::video_ingest::MediaToolchainStatus {
+                platform: "windows".into(),
+                bin_dir: String::new(),
+                ytdlp_ready: true,
+                ytdlp_path: None,
+                ffmpeg_ready: true,
+                ffmpeg_path: None,
+                js_runtime: None,
+                direct_stream_supported: true,
+            },
+        );
+
+        // 应包含：第 1 项照片、第 2 项视频（去水印直链，不误产封面照片）、第 3 项实况视频 + 第 3 项实况照片
+        let ids: Vec<&str> = inspect.qualities.iter().map(|q| q.id.as_str()).collect();
+        assert_eq!(ids, vec!["image_1", "slide_video_2", "slide_video_3", "image_3"]);
+        assert_eq!(inspect.qualities[0].media_kind.as_deref(), Some("image"));
+        assert_eq!(inspect.qualities[1].media_kind.as_deref(), Some("video"));
+        assert_eq!(inspect.qualities[1].duration_secs, Some(12.5));
+        assert_eq!(inspect.qualities[1].thumbnail.as_deref(), Some("https://cdn.example/video2_cover.webp"));
+        assert_eq!(inspect.qualities[2].media_kind.as_deref(), Some("video"));
+        assert_eq!(inspect.qualities[3].media_kind.as_deref(), Some("image"));
+
+        // 校验可分别按图片和视频精准选择对应变体，且视频直链已清洗 /playwm/ -> /play/
+        let v1 = select_variant_for_spec(&media, VideoIngestSpec::Image, "image_1").unwrap();
+        assert_eq!(v1.id, "image_1");
+        let v2 = select_variant_for_spec(&media, VideoIngestSpec::HdVideoMp4, "slide_video_2").unwrap();
+        assert_eq!(v2.id, "slide_video_2");
+        assert_eq!(v2.ext, "mp4");
+        match v2.source {
+            NativeStreamSource::DirectHttp { ref url, .. } => {
+                assert_eq!(url, "https://cdn.example/play/clip2.mp4");
+            }
+            _ => panic!("expected DirectHttp"),
+        }
+        assert!(select_variant_for_spec(&media, VideoIngestSpec::Image, "slide_video_2").is_err());
+        assert!(select_variant_for_spec(&media, VideoIngestSpec::HdVideoMp4, "image_1").is_err());
+
+        // 若视频项不含静态图仅含 play_addr.uri，也必须能构造无水印视频直链而非报错
+        let video_only_slide = serde_json::json!({
+            "aweme_type": 150,
+            "images": [
+                {"url_list": ["https://cdn.example/p1.jpg"]},
+                {"clip_type": 3, "video": {"width": 1080, "height": 1920, "play_addr": {"uri": "v0200fg10000demo"}}}
+            ]
+        });
+        let m2 = build_douyin_multimodal_media_from_item("1234567890123456", &video_only_slide, None).unwrap();
+        let sv = select_variant_for_spec(&m2, VideoIngestSpec::HdVideoMp4, "slide_video_2").unwrap();
+        match sv.source {
+            NativeStreamSource::DirectHttp { ref url, .. } => {
+                assert!(url.contains("aweme.snssdk.com/aweme/v1/play/?video_id=v0200fg10000demo"));
+            }
+            _ => panic!("expected snssdk play url"),
+        }
     }
 
     #[test]

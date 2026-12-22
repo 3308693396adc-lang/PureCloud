@@ -233,7 +233,9 @@ class NativeVideoPlayerOverlay(
   private var subtitleText: TextView? = null
   private var captionText: TextView? = null
   private var captionButton: TextView? = null
-  private var bilingualCaptionsEnabled = false
+  private var subtitleMode = "off"
+  private val captionsEnabled get() = subtitleMode != "off"
+  private val captionLabels = linkedMapOf("off" to "关闭字幕", "en" to "英文", "zh" to "中文", "both" to "中英双语")
   private var captionPositionMs = -1L
   private var triedLegacySeekFallback = false
   private var playPauseIcon: CinemaVectorIconView? = null
@@ -333,7 +335,7 @@ class NativeVideoPlayerOverlay(
         maybeSwitchToSeekableSource(p, posMs)
       }
       val secNow = posMs / 1000L
-      if (bilingualCaptionsEnabled && captionPositionMs != posMs) {
+      if (captionsEnabled && captionPositionMs != posMs) {
         dispatchSubtitlePosition(posMs)
       }
       if (p.isPlaying && posMs > 500L &&
@@ -416,7 +418,7 @@ class NativeVideoPlayerOverlay(
 
       hasPlayed = false
       fullPath = nextPath
-      bilingualCaptionsEnabled = false
+      subtitleMode = "off"
       captionPositionMs = -1L
       triedLegacySeekFallback = false
       refreshCaptionButton()
@@ -542,7 +544,7 @@ class NativeVideoPlayerOverlay(
   }
 
   fun updateSubtitles(payloadJson: String) {
-    if (!bilingualCaptionsEnabled || dialog?.isShowing != true) return
+    if (!captionsEnabled || dialog?.isShowing != true) return
     val payload = runCatching { JSONObject(payloadJson) }.getOrNull() ?: return
     if (payload.optString("fullPath") != fullPath) return
     val lines = listOf("translated", "original", "status")
@@ -561,15 +563,20 @@ class NativeVideoPlayerOverlay(
       put("type", "subtitles")
       put("fullPath", fullPath)
       put("currentTime", positionMs / 1000.0)
-      enabled?.let { put("subtitlesEnabled", it) }
+      enabled?.let { put("subtitlesEnabled", it); put("subtitleMode", subtitleMode) }
     })
   }
 
   private fun refreshCaptionButton() {
     captionButton?.apply {
-      isSelected = bilingualCaptionsEnabled
+      isSelected = captionsEnabled
       setTextColor(if (isSelected) Color.parseColor("#FFDA85") else Color.WHITE)
-      contentDescription = if (isSelected) "关闭中英双语字幕" else "开启中英双语字幕，联网翻译"
+      text = when (subtitleMode) {
+        "off" -> "字幕"
+        "both" -> "中英"
+        else -> captionLabels[subtitleMode]
+      }
+      contentDescription = "字幕语言，当前" + captionLabels[subtitleMode]
     }
   }
 
@@ -1408,11 +1415,24 @@ class NativeVideoPlayerOverlay(
     titleCol.addView(tvSub)
     bar.addView(titleCol)
 
-    val captions = makeBottomTextAction(ctx, "双语") {
-      bilingualCaptionsEnabled = !bilingualCaptionsEnabled
-      refreshCaptionButton()
-      if (!bilingualCaptionsEnabled) captionText?.visibility = View.GONE
-      dispatchSubtitlePosition(exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L, bilingualCaptionsEnabled)
+    val captions = makeBottomTextAction(ctx, "字幕") {
+      captionButton?.let { anchor ->
+        val modes = captionLabels.keys.toList()
+        android.widget.PopupMenu(ctx, anchor).apply {
+          modes.forEachIndexed { index, mode ->
+            menu.add(0, index, index, captionLabels.getValue(mode)).isChecked = mode == subtitleMode
+          }
+          menu.setGroupCheckable(0, true, true)
+          setOnMenuItemClickListener { item ->
+            subtitleMode = modes[item.itemId]
+            refreshCaptionButton()
+            if (!captionsEnabled) captionText?.visibility = View.GONE
+            dispatchSubtitlePosition(exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L, captionsEnabled)
+            true
+          }
+          show()
+        }
+      }
       scheduleAutoHide()
     }
     captionButton = captions
@@ -3330,7 +3350,7 @@ class NativeVideoPlayerOverlay(
     rootLayout = null
     captionText = null
     captionButton = null
-    bilingualCaptionsEnabled = false
+    subtitleMode = "off"
     isLandscape = false
     drawerMode = 0
     runCatching {

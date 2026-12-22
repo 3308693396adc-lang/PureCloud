@@ -386,6 +386,32 @@ pub fn sanitize_frontend_sync_prefs(map: &BTreeMap<String, String>) -> BTreeMap<
     out
 }
 
+fn extract_ingest_target_updated_at(raw: &str) -> u64 {
+    serde_json::from_str::<serde_json::Value>(raw)
+        .ok()
+        .and_then(|v| v.get("updatedAt").and_then(|t| t.as_u64()))
+        .unwrap_or(0)
+}
+
+/// 合并单条前端同步偏好：对 `cg_ingest_last_target_v1` 按 `updatedAt` 较新优先，
+/// 防止旧版同步快照或过期设备心跳把最新保存路径覆写回固定旧路径。
+pub fn merge_frontend_sync_pref_value(
+    key: &str,
+    existing: Option<&str>,
+    incoming: &str,
+) -> String {
+    if key == "cg_ingest_last_target_v1" {
+        if let Some(prev) = existing.filter(|s| !s.trim().is_empty()) {
+            let prev_ts = extract_ingest_target_updated_at(prev);
+            let next_ts = extract_ingest_target_updated_at(incoming);
+            if prev_ts > 0 && next_ts <= prev_ts {
+                return prev.to_string();
+            }
+        }
+    }
+    incoming.to_string()
+}
+
 pub fn sanitize_hex_color(raw: &str) -> String {
     let trimmed = raw.trim().trim_start_matches('#');
     if trimmed.len() == 6 && trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -744,6 +770,31 @@ mod tests {
         cfg.rename_drive_mount_path("/mybox", "/vault");
         assert_eq!(cfg.last_browsed_path, "/mybox2/Keep");
         assert_eq!(cfg.startup_custom_path, "/vault/Books");
+    }
+
+    #[test]
+    fn test_pc_bug_032_merge_ingest_target_memory_preserves_newer_path() {
+        let newer = r#"{"last":"/gdrive166/抖音合集","byKind":{"video_url":"/gdrive166/抖音合集"},"updatedAt":2000}"#;
+        let legacy_no_ts = r#"{"last":"/quark","byKind":{"video_url":"/quark"}}"#;
+        let older = r#"{"last":"/quark/旧目录","byKind":{"video_url":"/quark/旧目录"},"updatedAt":1000}"#;
+        let newest = r#"{"last":"/aliyun/新目录","byKind":{"video_url":"/aliyun/新目录"},"updatedAt":3000}"#;
+
+        assert_eq!(
+            merge_frontend_sync_pref_value("cg_ingest_last_target_v1", Some(newer), legacy_no_ts),
+            newer
+        );
+        assert_eq!(
+            merge_frontend_sync_pref_value("cg_ingest_last_target_v1", Some(newer), older),
+            newer
+        );
+        assert_eq!(
+            merge_frontend_sync_pref_value("cg_ingest_last_target_v1", Some(newer), newest),
+            newest
+        );
+        assert_eq!(
+            merge_frontend_sync_pref_value("cg_ingest_last_target_v1", Some(legacy_no_ts), newer),
+            newer
+        );
     }
 }
 

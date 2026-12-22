@@ -424,6 +424,7 @@ pub(crate) struct CaptionFile {
     pub(crate) language: String,
     pub(crate) extension: &'static str,
     pub(crate) data: Bytes,
+    pub(crate) companion: Option<Box<CaptionFile>>,
 }
 
 fn cue_timestamp(ms: u64) -> String {
@@ -535,6 +536,7 @@ fn prepare_caption(language: &str, input: Bytes) -> Result<CaptionFile, String> 
         language: language.to_owned(),
         extension,
         data,
+        companion: None,
     })
 }
 
@@ -573,6 +575,49 @@ pub(crate) async fn download_caption_tracks(
 }
 
 pub(crate) async fn download_caption_tracks_with_fallback(
+    client: &Client,
+    anonymous: Option<&Client>,
+    referer: &str,
+    tracks: Vec<CaptionTrack>,
+) -> Result<Option<CaptionFile>, String> {
+    // Fetch the other original if offered. It must not delay or invalidate
+    // the first usable file when a provider returns a dead alternate URL.
+    let family = |tag: &str| match tag.trim_start_matches("ai-").split(['-', '_']).next() {
+        Some("en" | "eng") => Some("en"),
+        Some("zh" | "chs" | "cht" | "chi" | "cmn") => Some("zh"),
+        _ => None,
+    };
+    let mut tracks = tracks;
+    let mut alternate = Vec::new();
+    if let Some(first) = tracks.first().and_then(|track| family(&track.language)) {
+        let other = if first == "en" { "zh" } else { "en" };
+        (alternate, tracks) = tracks
+            .into_iter()
+            .partition(|track| family(&track.language) == Some(other));
+    }
+    let started = tokio::time::Instant::now();
+    let main = first_caption(client, anonymous, referer, tracks).await;
+    if alternate.is_empty() {
+        return main;
+    }
+    match main {
+        Ok(Some(mut file)) => {
+            let budget = Duration::from_secs(42)
+                .saturating_sub(started.elapsed())
+                .min(Duration::from_secs(4));
+            if let Ok(Ok(Some(second))) =
+                tokio::time::timeout(budget, first_caption(client, anonymous, referer, alternate))
+                    .await
+            {
+                file.companion = Some(Box::new(second));
+            }
+            Ok(Some(file))
+        }
+        _ => first_caption(client, anonymous, referer, alternate).await,
+    }
+}
+
+async fn first_caption(
     client: &Client,
     anonymous: Option<&Client>,
     referer: &str,
@@ -697,21 +742,38 @@ pub(crate) async fn complete_video_ingest(
                 let stem = video_name
                     .rsplit_once('.')
                     .map_or(video_name, |(stem, _)| stem);
+                let companion = file.companion;
                 let name = format!("{stem}.{}.{}", file.language, file.extension);
                 let policy = if policy == ConflictPolicy::Overwrite {
                     policy
                 } else {
                     ConflictPolicy::Skip
                 };
-                engine
+                let primary = engine
                     .upload_video_subtitle_verified(
                         &subtitle_directory(dir),
                         &name,
                         file.data,
                         policy,
                     )
-                    .await
-                    .map(|_| true)
+                    .await;
+                if let Some(other) = companion {
+                    let name = format!("{stem}.{}.{}", other.language, other.extension);
+                    let secondary = engine
+                        .upload_video_subtitle_verified(
+                            &subtitle_directory(dir),
+                            &name,
+                            other.data,
+                            policy,
+                        )
+                        .await;
+                    if primary.is_ok() && secondary.is_ok() {
+                        files += 1;
+                    }
+                    primary.or(secondary).map(|_| true)
+                } else {
+                    primary.map(|_| true)
+                }
             }
             Ok(Ok(None)) => Ok(false),
             Ok(Err(error)) => Err(error),

@@ -2,15 +2,18 @@ import type { IngestLinkKind } from "../types/ingest";
 
 /**
  * 链接解析「保存位置」记忆：默认回到上次导入的目录，而不是固定的默认媒体目录。
- * - `last`：最近一次成功提交的目录。
+ * - `last`：最近一次选择或提交的目录。
  * - `byKind`：最近目录不可用时，可回退到同类型分享的上次保存目录。
+ * - `updatedAt`：毫秒级单调递增时间戳，用于跨设备/后端快照合并时防止旧路径覆盖新路径。
  */
 export interface IngestTargetMemory {
   last?: string;
   byKind: Partial<Record<IngestLinkKind, string>>;
+  updatedAt?: number;
 }
 
 const STORAGE_KEY = "cg_ingest_last_target_v1";
+let persistTimer: number | undefined;
 
 function normalizeDir(raw: unknown): string | undefined {
   if (typeof raw !== "string") return undefined;
@@ -18,11 +21,19 @@ function normalizeDir(raw: unknown): string | undefined {
   return parts.length === 0 ? undefined : `/${parts.join("/")}`;
 }
 
-export function loadIngestTargetMemory(): IngestTargetMemory {
+function normalizeTimestamp(raw: unknown): number | undefined {
+  if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) return undefined;
+  return Math.floor(raw);
+}
+
+export function parseIngestTargetMemoryJson(raw: unknown): IngestTargetMemory {
+  if (typeof raw !== "string" || !raw.trim()) return { byKind: {} };
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { byKind: {} };
-    const parsed = JSON.parse(raw) as { last?: unknown; byKind?: Record<string, unknown> };
+    const parsed = JSON.parse(raw) as {
+      last?: unknown;
+      byKind?: Record<string, unknown>;
+      updatedAt?: unknown;
+    };
     const byKind: Partial<Record<IngestLinkKind, string>> = {};
     if (parsed && typeof parsed.byKind === "object" && parsed.byKind) {
       for (const [k, v] of Object.entries(parsed.byKind)) {
@@ -30,7 +41,75 @@ export function loadIngestTargetMemory(): IngestTargetMemory {
         if (dir) byKind[k as IngestLinkKind] = dir;
       }
     }
-    return { last: normalizeDir(parsed?.last), byKind };
+    const updatedAt = normalizeTimestamp(parsed?.updatedAt);
+    return {
+      last: normalizeDir(parsed?.last),
+      byKind,
+      ...(updatedAt ? { updatedAt } : {}),
+    };
+  } catch {
+    return { byKind: {} };
+  }
+}
+
+/**
+ * 合并本地与同步回传的 `cg_ingest_last_target_v1` JSON 字符串：
+ * - 优先保留 `updatedAt` 较新的一方，彻底杜绝后端旧快照或对端旧心跳把新选路径覆写回固定旧路径；
+ * - 若本地已有较新时间戳而远端数据为无时间戳的旧格式，坚决保留本地；
+ * - 若双方均无时间戳且本地已有有效路径，同样保留本地。
+ */
+export function mergeIngestTargetMemoryJson(
+  localRaw: string | null | undefined,
+  incomingRaw: string | null | undefined
+): string | null {
+  const local = parseIngestTargetMemoryJson(localRaw);
+  const incoming = parseIngestTargetMemoryJson(incomingRaw);
+  const localHasData = Boolean(local.last || Object.keys(local.byKind).length > 0);
+  const incomingHasData = Boolean(incoming.last || Object.keys(incoming.byKind).length > 0);
+
+  if (!localHasData && !incomingHasData) return null;
+  if (!localHasData) return incomingRaw ?? JSON.stringify(incoming);
+  if (!incomingHasData) return localRaw ?? JSON.stringify(local);
+
+  const localTs = local.updatedAt ?? 0;
+  const incomingTs = incoming.updatedAt ?? 0;
+  if (incomingTs > localTs) {
+    return incomingRaw ?? JSON.stringify(incoming);
+  }
+  return localRaw ?? JSON.stringify(local);
+}
+
+function persistTargetMemoryToBackend(serialized: string): void {
+  if (typeof window === "undefined") return;
+  const internals = (
+    window as unknown as {
+      __TAURI_INTERNALS__?: {
+        invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+      };
+    }
+  ).__TAURI_INTERNALS__;
+  const nativeInvoke = internals?.invoke;
+  if (typeof nativeInvoke !== "function") return;
+
+  if (persistTimer !== undefined) {
+    window.clearTimeout(persistTimer);
+  }
+  persistTimer = window.setTimeout(() => {
+    persistTimer = undefined;
+    void Promise.resolve(
+      nativeInvoke("update_synced_frontend_prefs", {
+        prefs: { [STORAGE_KEY]: serialized },
+        themeMode: null,
+        inkColor: null,
+      })
+    ).catch(() => {});
+  }, 120);
+}
+
+export function loadIngestTargetMemory(): IngestTargetMemory {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    return parseIngestTargetMemoryJson(raw);
   } catch {
     return { byKind: {} };
   }
@@ -40,15 +119,19 @@ export function rememberIngestTarget(kind: IngestLinkKind, dir: string): IngestT
   const clean = normalizeDir(dir);
   const prev = loadIngestTargetMemory();
   if (!clean) return prev;
+  const updatedAt = Math.max(Date.now(), (prev.updatedAt ?? 0) + 1);
   const next: IngestTargetMemory = {
     last: clean,
     byKind: { ...prev.byKind, [kind]: clean },
+    updatedAt,
   };
+  const serialized = JSON.stringify(next);
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    window.localStorage.setItem(STORAGE_KEY, serialized);
   } catch {
     // 忽略存储配额或隐私模式异常
   }
+  persistTargetMemoryToBackend(serialized);
   return next;
 }
 

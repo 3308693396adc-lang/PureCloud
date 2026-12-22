@@ -8,7 +8,12 @@ use std::time::Duration;
 pub enum Update {
     Unconfigured,
     Current,
-    Available { version: String, url: String },
+    Available {
+        version: String,
+        url: String,
+        release_url: String,
+        notes: Vec<String>,
+    },
 }
 
 fn valid_repo(repo: &str) -> bool {
@@ -37,6 +42,122 @@ fn version(raw: &str) -> Option<[u64; 3]> {
     parts.next().is_none().then_some(out)
 }
 
+fn strip_markdown_links(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let chars: Vec<char> = input.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '[' {
+            if let Some(close_bracket) = chars[i + 1..].iter().position(|&c| c == ']').map(|p| i + 1 + p) {
+                if close_bracket + 1 < chars.len() && chars[close_bracket + 1] == '(' {
+                    if let Some(close_paren) = chars[close_bracket + 2..].iter().position(|&c| c == ')').map(|p| close_bracket + 2 + p) {
+                        for &c in &chars[i + 1..close_bracket] {
+                            out.push(c);
+                        }
+                        i = close_paren + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+fn strip_html_tags(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut in_tag = false;
+    for ch in input.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' if in_tag => in_tag = false,
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn sanitize_note_line(raw: &str) -> Option<String> {
+    let stripped = strip_html_tags(&strip_markdown_links(raw));
+    let mut tokens = Vec::new();
+    for word in stripped.split_whitespace() {
+        let lower = word.to_ascii_lowercase();
+        if lower.starts_with("http://") || lower.starts_with("https://") {
+            continue;
+        }
+        let cleaned: String = word
+            .chars()
+            .filter(|&c| !c.is_control() && c != '*' && c != '`')
+            .collect();
+        if !cleaned.is_empty() {
+            tokens.push(cleaned);
+        }
+    }
+    let joined = tokens.join(" ");
+    let trimmed = joined.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut clipped: String = trimmed.chars().take(140).collect();
+    if trimmed.chars().count() > 140 {
+        clipped.push('…');
+    }
+    Some(clipped)
+}
+
+/// 从 GitHub Release `body` 安全提取纯文本改动要点（剥离外链与 HTML，仅做展示，不执行任何链接）。
+pub(crate) fn extract_release_notes(body: Option<&str>) -> Vec<String> {
+    let Some(raw_body) = body else {
+        return Vec::new();
+    };
+    let mut section_bullets = Vec::new();
+    let mut fallback_bullets = Vec::new();
+    let mut in_changes_section = false;
+    let mut saw_changes_heading = false;
+
+    for raw_line in raw_body.lines() {
+        let line = raw_line.trim();
+        if line.starts_with('#') {
+            let heading = line.trim_start_matches('#').trim();
+            let lower = heading.to_ascii_lowercase();
+            in_changes_section = heading.contains("更新")
+                || heading.contains("改动")
+                || heading.contains("变更")
+                || heading.contains("新增")
+                || heading.contains("修复")
+                || lower.contains("change")
+                || lower.contains("what's new")
+                || lower.contains("release notes");
+            if in_changes_section {
+                saw_changes_heading = true;
+            }
+            continue;
+        }
+        let bullet = line
+            .strip_prefix("- ")
+            .or_else(|| line.strip_prefix("* "))
+            .or_else(|| line.strip_prefix("• "));
+        if let Some(content) = bullet {
+            if let Some(clean) = sanitize_note_line(content) {
+                if in_changes_section && section_bullets.len() < 6 {
+                    section_bullets.push(clean);
+                } else if fallback_bullets.len() < 6 {
+                    fallback_bullets.push(clean);
+                }
+            }
+        }
+    }
+
+    if saw_changes_heading && !section_bullets.is_empty() {
+        section_bullets
+    } else {
+        fallback_bullets
+    }
+}
+
 fn select(repo: &str, release: &Value, current: &str, platform: &str) -> Result<Update, String> {
     if release["draft"] != false || release["prerelease"] != false {
         return Err("未找到正式版".into());
@@ -54,10 +175,12 @@ fn select(repo: &str, release: &Value, current: &str, platform: &str) -> Result<
     }) {
         return Err("新版本尚未提供适用于此设备的安装包".into());
     }
-    // Only open an independently constructed GitHub URL. Ignore release body and external links.
+    // Only open independently constructed GitHub URLs. Release body is rendered as plain text only.
     Ok(Update::Available {
         version: raw.to_string(),
         url: format!("https://github.com/{repo}/releases/download/{tag}/{name}"),
+        release_url: format!("https://github.com/{repo}/releases/tag/{tag}"),
+        notes: extract_release_notes(release["body"].as_str()),
     })
 }
 
@@ -150,12 +273,40 @@ mod tests {
         ] {
             assert!(!valid_repo(bad));
         }
-        let mut r = json!({"draft":false,"prerelease":false,"tag_name":"v1.10.0",
-            "assets":[{"name":"PureCloud-1.10.0-arm64.apk","state":"uploaded","size":9,
-            "browser_download_url":"https://example.invalid/untrusted"}]});
+        let mut r = json!({
+            "draft": false,
+            "prerelease": false,
+            "tag_name": "v1.10.0",
+            "body": "## 本次更新\n- 支持抖音**多模态**图文与视频混合解析并自由勾选\n- 修复保存路径记忆 [详情](https://evil.example/x) <script>alert(1)</script>\n## 下载\n- 不应混入下载段",
+            "assets": [{
+                "name": "PureCloud-1.10.0-arm64.apk",
+                "state": "uploaded",
+                "size": 9,
+                "browser_download_url": "https://example.invalid/untrusted"
+            }]
+        });
         match select("Demo/PureCloud", &r, "1.9.9", "arm64.apk").unwrap() {
-            Update::Available {url, ..} => assert_eq!(url,
-                "https://github.com/Demo/PureCloud/releases/download/v1.10.0/PureCloud-1.10.0-arm64.apk"),
+            Update::Available {
+                version: ver,
+                url,
+                release_url,
+                notes,
+            } => {
+                assert_eq!(ver, "1.10.0");
+                assert_eq!(
+                    url,
+                    "https://github.com/Demo/PureCloud/releases/download/v1.10.0/PureCloud-1.10.0-arm64.apk"
+                );
+                assert_eq!(
+                    release_url,
+                    "https://github.com/Demo/PureCloud/releases/tag/v1.10.0"
+                );
+                assert_eq!(notes.len(), 2);
+                assert_eq!(notes[0], "支持抖音多模态图文与视频混合解析并自由勾选");
+                assert!(!notes[1].contains("https://"));
+                assert!(!notes[1].contains("<script>"));
+                assert!(notes[1].contains("修复保存路径记忆"));
+            }
             _ => panic!("update missing"),
         }
         assert!(select("Demo/PureCloud", &r, "1.0.0", "win64.zip").is_err());

@@ -130,7 +130,12 @@ impl SyncedAppPreferences {
         }
         let clean_fe = sanitize_frontend_sync_prefs(&self.frontend_prefs);
         for (k, v) in clean_fe {
-            cfg.frontend_sync_prefs.insert(k, v);
+            let merged = crate::config::merge_frontend_sync_pref_value(
+                &k,
+                cfg.frontend_sync_prefs.get(&k).map(String::as_str),
+                &v,
+            );
+            cfg.frontend_sync_prefs.insert(k, merged);
         }
     }
 }

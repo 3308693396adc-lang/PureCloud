@@ -17,6 +17,7 @@ import {
   Folder,
   FolderOpen,
   FolderPlus,
+  Image as ImageIcon,
   Link2,
   RefreshCw,
   Square,
@@ -148,6 +149,19 @@ function formatQualityOptionLabel(q: VideoQualityOption): string {
   return q.estimated_bytes ? `${base} · 约 ${formatBytes(q.estimated_bytes)}` : base;
 }
 
+function isMultiMediaOption(q: VideoQualityOption): boolean {
+  return (
+    q.id.startsWith("image_") ||
+    q.id.startsWith("slide_video_") ||
+    q.media_kind === "image" ||
+    q.media_kind === "video"
+  );
+}
+
+function isImageMediaOption(q: VideoQualityOption): boolean {
+  return q.media_kind === "image" || q.id.startsWith("image_");
+}
+
 function normalizeCloudDirPath(raw: string): string {
   const trimmed = raw.trim().replace(/\\/g, "/");
   if (!trimmed || trimmed === "/") return "/";
@@ -221,9 +235,11 @@ function LinkIngestModalBody({
   );
   const [submittingSave, setSubmittingSave] = useState(false);
 
-  // 视频解析与工具链状态
+  // 视频与多模态解析状态
   const [videoInfo, setVideoInfo] = useState<VideoInspectResult | null>(null);
   const [thumbFailed, setThumbFailed] = useState(false);
+  const [selectedMediaIds, setSelectedMediaIds] = useState<Set<string>>(() => new Set());
+  const [failedMediaThumbs, setFailedMediaThumbs] = useState<Set<string>>(() => new Set());
   const [toolchain, setToolchain] = useState<MediaToolchainStatus | null>(null);
   const [installingTools, setInstallingTools] = useState(false);
   const [manualToolSectionOpen, setManualToolSectionOpen] = useState(false);
@@ -260,10 +276,10 @@ function LinkIngestModalBody({
   const initializedForOpenRef = useRef<boolean>(false);
   const userTouchedTargetRef = useRef<boolean>(false);
 
-  // 已挂载可用根位置（按「网盘」与「本地磁盘」分组；Google Drive 即使临时待机也保留可选，写入时后端自动唤醒）
+  // 已挂载可用根位置（保留全部已配置挂载盘，含临时待机/离线保护中的盘，避免偶发待机误清上次保存路径；写入时后端自动唤醒）
   const activeDriveRoots = useMemo(() => {
     const list = drives
-      .filter((d) => d.mount_path && (!d.disabled || d.kind === "gdrive"))
+      .filter((d) => Boolean(d.mount_path))
       .map((d) => ({
         kind: d.kind,
         label: resolveDriveDisplayName(d),
@@ -277,11 +293,11 @@ function LinkIngestModalBody({
     ];
   }, [drives]);
 
-  // 真实已配置挂载根目录（保留临时待机保护中的 Google Drive，防止偶发待机误清上次保存路径；真正卸载移除的网盘不在 drives 中仍会安全回退）
+  // 真实已配置挂载根目录（保留全部已挂载盘，仅当网盘真正被卸载移除不再存在于 drives 中时才安全回退）
   const mountedRootPaths = useMemo(
     () =>
       drives
-        .filter((d) => d.mount_path && (!d.disabled || d.kind === "gdrive"))
+        .filter((d) => Boolean(d.mount_path))
         .map((d) => normalizeCloudDirPath(d.mount_path)),
     [drives]
   );
@@ -409,10 +425,14 @@ function LinkIngestModalBody({
   }, [pickerDir, activeDriveRoots]);
 
   const selectedDriveRootValue = useMemo(() => {
-    const norm = normalizeCloudDirPath(pickerDir || targetDir);
-    const matched = activeDriveRoots.find(
-      (d) => norm === d.mountPath || norm.startsWith(`${d.mountPath}/`)
+    const normLower = normalizeCloudDirPath(pickerDir || targetDir).toLowerCase();
+    const sortedRoots = [...activeDriveRoots].sort(
+      (a, b) => b.mountPath.length - a.mountPath.length
     );
+    const matched = sortedRoots.find((d) => {
+      const rootLower = d.mountPath.toLowerCase();
+      return normLower === rootLower || normLower.startsWith(`${rootLower}/`);
+    });
     return matched?.mountPath ?? activeDriveRoots[0]?.mountPath ?? "/quark";
   }, [pickerDir, targetDir, activeDriveRoots]);
 
@@ -492,8 +512,16 @@ function LinkIngestModalBody({
       onToast("请先选择保存目录");
       return null;
     }
+    rememberIngestTarget(classified?.kind ?? "video_url", cleanTarget);
     return cleanTarget;
-  }, [creatingSubFolder, newFolderName, createSubFolderAtCurrentParent, targetDir, onToast]);
+  }, [
+    creatingSubFolder,
+    newFolderName,
+    createSubFolderAtCurrentParent,
+    targetDir,
+    classified?.kind,
+    onToast,
+  ]);
 
   const hasResolvedContent = Boolean(shareData || videoInfo);
 
@@ -627,9 +655,13 @@ function LinkIngestModalBody({
             })
           );
 
-          if (info.qualities[0]?.id.startsWith("image_")) {
+          const multiItems = info.qualities.filter(isMultiMediaOption);
+          if (multiItems.length > 0) {
+            setSelectedMediaIds(new Set(multiItems.map((item) => item.id)));
+            setFailedMediaThumbs(new Set());
             setQualityId("all_images");
           } else if (info.qualities.length > 0) {
+            setSelectedMediaIds(new Set());
             const desiredQual = preferences?.default_video_quality || "1080";
             const matchedPref = info.qualities.find((q) => q.id === desiredQual);
             const has1080 = info.qualities.find((q) => q.id === "1080");
@@ -922,17 +954,75 @@ function LinkIngestModalBody({
     }
   };
 
-  const pictures = videoInfo?.qualities.filter((q) => q.id.startsWith("image_")) ?? [];
-  const isGallery = pictures.length > 0;
+  const mediaItems = useMemo(
+    () => (videoInfo?.qualities ?? []).filter(isMultiMediaOption),
+    [videoInfo]
+  );
+  const photoMediaItems = useMemo(
+    () => mediaItems.filter(isImageMediaOption),
+    [mediaItems]
+  );
+  const videoMediaItems = useMemo(
+    () => mediaItems.filter((item) => !isImageMediaOption(item)),
+    [mediaItems]
+  );
+  const isGallery = mediaItems.length > 0;
+  const hasMixedMedia = photoMediaItems.length > 0 && videoMediaItems.length > 0;
+  const selectedMediaItems = useMemo(
+    () => mediaItems.filter((item) => selectedMediaIds.has(item.id)),
+    [mediaItems, selectedMediaIds]
+  );
+  const allMediaSelected =
+    mediaItems.length > 0 && selectedMediaItems.length === mediaItems.length;
+  const selectedPhotoCount = useMemo(
+    () => selectedMediaItems.filter(isImageMediaOption).length,
+    [selectedMediaItems]
+  );
+  const selectedVideoCount = selectedMediaItems.length - selectedPhotoCount;
+
+  const toggleSelectMediaItem = (id: string) => {
+    setSelectedMediaIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  };
+
+  const toggleSelectAllMedia = () => {
+    if (allMediaSelected) {
+      setSelectedMediaIds(new Set());
+    } else {
+      setSelectedMediaIds(new Set(mediaItems.map((item) => item.id)));
+    }
+  };
+
+  const selectOnlyPhotos = () => {
+    setSelectedMediaIds(new Set(photoMediaItems.map((item) => item.id)));
+  };
+
+  const selectOnlyVideos = () => {
+    setSelectedMediaIds(new Set(videoMediaItems.map((item) => item.id)));
+  };
+
   const canSaveSubtitles = !isGallery && videoSpec === "hd_video_mp4" && videoInfo?.is_direct_media === false;
 
   const handleSubmitVideoIngest = async () => {
     if (!videoInfo && !classified) return;
+    if (isGallery && selectedMediaItems.length === 0) {
+      onToast("请至少勾选一个要保存的照片或视频");
+      return;
+    }
     const url = videoInfo?.url ?? classified?.clean_url ?? rawInput.trim();
     const cleanTarget = await resolveFinalTargetBeforeSubmit();
     if (!cleanTarget) return;
 
     let enqueued = 0;
+    let enqueuedPhotos = 0;
+    let enqueuedVideos = 0;
     setSubmittingVideo(true);
     try {
       if (!isGallery && videoInfo?.thumbnail) {
@@ -941,22 +1031,32 @@ function LinkIngestModalBody({
           videoInfo.thumbnail
         );
       }
-      const ids = isGallery && qualityId === "all_images"
-        ? pictures.map((picture) => picture.id)
-        : [qualityId];
-      for (const id of ids) {
+      const jobs: { id: string; spec: VideoIngestSpec; isPhoto: boolean }[] = isGallery
+        ? selectedMediaItems.map((item) => {
+            const isPhoto = isImageMediaOption(item);
+            return {
+              id: item.id,
+              spec: isPhoto ? "image" : "hd_video_mp4",
+              isPhoto,
+            };
+          })
+        : [{ id: qualityId, spec: videoSpec, isPhoto: false }];
+
+      for (const job of jobs) {
         await invoke<VideoIngestSubmitResult>("video_submit_ingest", {
           input: {
             url,
             title_hint: videoInfo?.title ?? null,
             target_dir: cleanTarget,
-            spec: isGallery ? "image" : videoSpec,
-            quality_id: id,
+            spec: job.spec,
+            quality_id: job.id,
             conflict_policy: conflictPolicy,
             save_subtitles: canSaveSubtitles && saveSubtitles,
           },
         });
         enqueued += 1;
+        if (job.isPhoto) enqueuedPhotos += 1;
+        else enqueuedVideos += 1;
       }
       setHistory(
         upsertIngestHistory({
@@ -967,13 +1067,24 @@ function LinkIngestModalBody({
         })
       );
       rememberIngestTarget("video_url", cleanTarget);
-      onToast(isGallery ? `已将 ${enqueued} 张图片加入保存队列` : "已加入保存队列");
+      if (isGallery) {
+        if (enqueuedPhotos > 0 && enqueuedVideos > 0) {
+          onToast(`已将 ${enqueuedPhotos} 张照片和 ${enqueuedVideos} 个视频加入保存队列`);
+        } else if (enqueuedPhotos > 0) {
+          onToast(`已将 ${enqueuedPhotos} 张图片加入保存队列`);
+        } else {
+          onToast(`已将 ${enqueuedVideos} 个视频加入保存队列`);
+        }
+      } else {
+        onToast("已加入保存队列");
+      }
       onOpenTransferBasket();
       onClose();
     } catch (err) {
       if (isGallery && enqueued > 0) {
-        setQualityId(pictures[enqueued].id);
-        onToast(`前 ${enqueued} 张已入队，第 ${enqueued + 1} 张提交失败，后续图片未提交。\n${String(err)}`);
+        const remainingIds = selectedMediaItems.slice(enqueued).map((item) => item.id);
+        setSelectedMediaIds(new Set(remainingIds));
+        onToast(`前 ${enqueued} 项已入队，第 ${enqueued + 1} 项提交失败，剩余项保留勾选。\n${String(err)}`);
       } else {
         onToast(String(err));
       }
@@ -1016,7 +1127,21 @@ function LinkIngestModalBody({
     }
     if (videoInfo) {
       if (isGallery) {
-        return qualityId === "all_images" ? `全部图片 · ${pictures.length} 张` : `图片 · ${selectedQualityLabel}`;
+        if (selectedMediaItems.length === 0) return "请至少选择 1 项要保存的内容";
+        if (hasMixedMedia) {
+          if (selectedPhotoCount > 0 && selectedVideoCount > 0) {
+            return `已选 ${selectedMediaItems.length} 项（${selectedPhotoCount} 照片 · ${selectedVideoCount} 视频）`;
+          }
+          return selectedPhotoCount > 0
+            ? `已选 ${selectedPhotoCount} 张照片`
+            : `已选 ${selectedVideoCount} 个视频`;
+        }
+        if (photoMediaItems.length > 0) {
+          return allMediaSelected
+            ? `全部图片 · ${photoMediaItems.length} 张`
+            : `已选 ${selectedPhotoCount} / ${photoMediaItems.length} 张图片`;
+        }
+        return `已选 ${selectedVideoCount} 个视频`;
       }
       if (videoSpec === "hd_video_mp4") {
         return selectedQualityLabel ? `MP4 · ${selectedQualityLabel}` : "MP4 视频";
@@ -1024,7 +1149,21 @@ function LinkIngestModalBody({
       return videoSpec === "audio_m4a" ? "M4A 音频" : "MP3 音频";
     }
     return "";
-  }, [shareData, selectedShareCount, selectedShareBytes, videoInfo, videoSpec, selectedQualityLabel, isGallery, qualityId, pictures.length]);
+  }, [
+    shareData,
+    selectedShareCount,
+    selectedShareBytes,
+    videoInfo,
+    videoSpec,
+    selectedQualityLabel,
+    isGallery,
+    hasMixedMedia,
+    allMediaSelected,
+    selectedMediaItems.length,
+    selectedPhotoCount,
+    selectedVideoCount,
+    photoMediaItems.length,
+  ]);
 
   return (
     <div
@@ -1115,7 +1254,11 @@ function LinkIngestModalBody({
               />
               {classified && (
                 <span className="cg-ink-tint-strong cg-text shrink-0 rounded-full px-2 py-1 text-[10.5px] font-medium whitespace-nowrap">
-                  {isGallery ? "图片链接" : getKindShortLabel(classified.kind)}
+                  {hasMixedMedia
+                    ? "多模态链接"
+                    : isGallery && photoMediaItems.length > 0
+                      ? "图片链接"
+                      : getKindShortLabel(classified.kind)}
                 </span>
               )}
               <button
@@ -1405,22 +1548,140 @@ function LinkIngestModalBody({
               </div>
 
               {isGallery ? (
-                <div className="space-y-1.5" data-testid="ingest-gallery">
-                  <div className="cg-text-muted text-[11px] font-medium">
-                    保存图片 · 共 {pictures.length} 张
+                <div className="space-y-2" data-testid="ingest-gallery">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="cg-text-muted text-[11px] font-medium">
+                      {hasMixedMedia
+                        ? `多模态内容 · 共 ${mediaItems.length} 项（${photoMediaItems.length} 照片 · ${videoMediaItems.length} 视频）`
+                        : photoMediaItems.length > 0
+                          ? `保存图片 · 共 ${photoMediaItems.length} 张`
+                          : `视频合集 · 共 ${videoMediaItems.length} 个`}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1">
+                      {hasMixedMedia && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={submittingVideo}
+                            data-testid="ingest-select-only-photos"
+                            onClick={selectOnlyPhotos}
+                            className={`cg-btn-secondary rounded-full px-2 py-0.5 text-[10.5px] font-medium ${
+                              selectedPhotoCount === photoMediaItems.length && selectedVideoCount === 0
+                                ? "cg-accent-text"
+                                : ""
+                            }`}
+                          >
+                            仅照片
+                          </button>
+                          <button
+                            type="button"
+                            disabled={submittingVideo}
+                            data-testid="ingest-select-only-videos"
+                            onClick={selectOnlyVideos}
+                            className={`cg-btn-secondary rounded-full px-2 py-0.5 text-[10.5px] font-medium ${
+                              selectedVideoCount === videoMediaItems.length && selectedPhotoCount === 0
+                                ? "cg-accent-text"
+                                : ""
+                            }`}
+                          >
+                            仅视频
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        disabled={submittingVideo}
+                        data-testid="ingest-select-all-media"
+                        onClick={toggleSelectAllMedia}
+                        className="cg-btn-secondary inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10.5px] font-medium"
+                      >
+                        {allMediaSelected ? (
+                          <CheckSquare className="h-3 w-3" />
+                        ) : (
+                          <Square className="h-3 w-3" />
+                        )}
+                        <span>{allMediaSelected ? "取消全选" : "全选"}</span>
+                      </button>
+                    </div>
                   </div>
-                  <CgSelect
-                    aria-label="保存图片"
-                    data-testid="ingest-image-select"
-                    value={qualityId}
-                    disabled={submittingVideo}
-                    onChange={(e) => setQualityId(e.target.value)}
-                    wrapperClassName="w-full"
-                    className="py-1.5 text-xs"
+
+                  <div
+                    data-testid="ingest-media-list"
+                    className="cg-well max-h-56 divide-y divide-[var(--cg-border-subtle)] overflow-y-auto rounded-xl"
                   >
-                    <option value="all_images">全部图片（{pictures.length} 张）</option>
-                    {pictures.map((q) => <option key={q.id} value={q.id}>{q.label}</option>)}
-                  </CgSelect>
+                    {mediaItems.map((item) => {
+                      const checked = selectedMediaIds.has(item.id);
+                      const isPhoto = isImageMediaOption(item);
+                      const showThumb = Boolean(item.thumbnail) && !failedMediaThumbs.has(item.id);
+                      const durText = !isPhoto && item.duration_secs ? formatDuration(item.duration_secs) : "";
+                      const sizeText = item.estimated_bytes ? formatBytes(item.estimated_bytes) : "";
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          role="checkbox"
+                          aria-checked={checked}
+                          disabled={submittingVideo}
+                          data-testid={`ingest-media-item-${item.id}`}
+                          data-media-kind={isPhoto ? "image" : "video"}
+                          onClick={() => toggleSelectMediaItem(item.id)}
+                          className={`cg-tap flex w-full items-center justify-between gap-2.5 px-3 py-2 text-left hover:bg-[var(--cg-hover-fill)] ${
+                            checked ? "bg-[var(--cg-hover-fill)]" : ""
+                          }`}
+                        >
+                          <span className="flex min-w-0 flex-1 items-center gap-2.5">
+                            <span
+                              className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
+                                checked
+                                  ? "border-[var(--cg-accent)] bg-[var(--cg-accent)] text-[var(--cg-on-accent)]"
+                                  : "cg-divider cg-card"
+                              }`}
+                            >
+                              {checked && <Check className="h-3 w-3 stroke-[2.8]" />}
+                            </span>
+                            {showThumb ? (
+                              <img
+                                src={item.thumbnail ?? ""}
+                                alt=""
+                                referrerPolicy="no-referrer"
+                                onError={() =>
+                                  setFailedMediaThumbs((prev) => new Set(prev).add(item.id))
+                                }
+                                className="cg-divider h-9 w-9 shrink-0 rounded-lg border object-cover"
+                              />
+                            ) : (
+                              <span className="cg-icon-lens flex h-9 w-9 shrink-0 items-center justify-center rounded-lg">
+                                {isPhoto ? (
+                                  <ImageIcon className="cg-text h-4 w-4" />
+                                ) : (
+                                  <Film className="cg-accent-text h-4 w-4" />
+                                )}
+                              </span>
+                            )}
+                            <span className="min-w-0 flex-1">
+                              <span className="cg-text block truncate text-xs font-medium">
+                                {item.label}
+                              </span>
+                              {(durText || sizeText) && (
+                                <span className="cg-text-muted block truncate text-[10.5px]">
+                                  {[durText, sizeText].filter(Boolean).join(" · ")}
+                                </span>
+                              )}
+                            </span>
+                          </span>
+                          <span
+                            className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                              isPhoto
+                                ? "cg-card cg-text-muted"
+                                : "cg-ink-tint-strong cg-accent-text"
+                            }`}
+                          >
+                            {isPhoto ? "照片" : "视频"}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               ) : (
                 <>
@@ -1513,8 +1774,13 @@ function LinkIngestModalBody({
                   data-testid="ingest-target-dir-input"
                   value={targetDir}
                   onChange={(e) => {
+                    const nextVal = e.target.value;
                     userTouchedTargetRef.current = true;
-                    setTargetDir(e.target.value);
+                    setTargetDir(nextVal);
+                    const clean = normalizeCloudDirPath(nextVal);
+                    if (nextVal.trim().startsWith("/") && clean !== "/") {
+                      rememberIngestTarget(classified?.kind ?? "video_url", clean);
+                    }
                   }}
                   onBlur={() => {
                     const clean = normalizeCloudDirPath(targetDir);
@@ -1892,14 +2158,20 @@ function LinkIngestModalBody({
               ) : (
                 <button
                   type="button"
-                  disabled={submittingVideo}
+                  disabled={submittingVideo || (isGallery && selectedMediaItems.length === 0)}
                   onClick={handleSubmitVideoIngest}
                   className="cg-btn-primary inline-flex items-center gap-1.5 rounded-xl px-5 py-1.5 text-xs font-semibold disabled:opacity-45"
                 >
                   {submittingVideo && (
                     <StreamFlowLoader variant="dotStream" size={18} color="#FFFFFF" />
                   )}
-                  <span>{submittingVideo ? "保存中..." : "保存"}</span>
+                  <span>
+                    {submittingVideo
+                      ? "保存中..."
+                      : isGallery
+                        ? `保存 (${selectedMediaItems.length})`
+                        : "保存"}
+                  </span>
                 </button>
               )}
             </div>

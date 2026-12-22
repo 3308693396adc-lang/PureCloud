@@ -4,7 +4,6 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import Hls from "hls.js";
 import {
   ArrowLeft,
-  Captions,
   Check,
   ExternalLink,
   FastForward,
@@ -63,6 +62,8 @@ import {
   type FitMode,
   type VideoPlayerPrefs,
 } from "../utils/videoPlayerPresets";
+import { SubtitlePicker } from "../components/Preview/SubtitlePicker";
+import type { SubtitleMode } from "../components/Preview/subtitleTracks";
 import { useVideoSubtitles } from "../components/Preview/useVideoSubtitles";
 import { StreamFlowLoader } from "../components/Loaders/LdrsIndicators";
 import {
@@ -244,7 +245,8 @@ export default function ViewVideoPlayer({
 
   const {
     enabled: subtitlesEnabled,
-    setEnabled: setSubtitlesEnabled,
+    mode: subtitleMode,
+    setMode: setSubtitleMode,
     original: subtitleOriginal,
     translated: subtitleTranslation,
     status: subtitleStatus,
@@ -409,7 +411,7 @@ export default function ViewVideoPlayer({
         fullPath: entry.full_path,
         enabled: subtitlesEnabled,
         original: subtitleOriginal,
-        translation: subtitleTranslation,
+        translated: subtitleTranslation,
         status: subtitleStatus,
       })
     );
@@ -430,11 +432,13 @@ export default function ViewVideoPlayer({
           frameDataUrl?: string;
           prefs?: Partial<VideoPlayerPrefs>;
           subtitlesEnabled?: boolean;
+          subtitleMode?: SubtitleMode;
           error?: string;
         };
-        if (evt.type === "subtitle") {
+        if (evt.type === "subtitles" || evt.type === "subtitle") {
+          if (evt.fullPath && evt.fullPath !== entryRef.current.full_path) return;
           if (typeof evt.subtitlesEnabled === "boolean") {
-            setSubtitlesEnabled(evt.fullPath || entryRef.current.full_path, evt.subtitlesEnabled);
+            setSubtitleMode(evt.fullPath || entryRef.current.full_path, evt.subtitleMode ?? (evt.subtitlesEnabled ? "both" : "off"));
           }
           if (typeof evt.currentTime === "number" && Number.isFinite(evt.currentTime)) {
             setCurrentTime(evt.currentTime);
@@ -475,7 +479,7 @@ export default function ViewVideoPlayer({
       delete window.__onAndroidNativeVideoEvent;
       closeAndroidNativeVideoPlayer();
     };
-  }, [onToast, setSubtitlesEnabled]);
+  }, [onToast, setSubtitleMode]);
 
   // 切视频时归零静默重连计数，并监听网络恢复事件自动静默重连
   useEffect(() => {
@@ -1102,7 +1106,7 @@ export default function ViewVideoPlayer({
         />
       )}
 
-      {/* 双语字幕渲染层 */}
+      {/* 字幕渲染层 */}
       {subtitlesEnabled && (subtitleOriginal || subtitleStatus) && (
         <div
           className={`pointer-events-none absolute inset-x-6 z-20 flex flex-col items-center gap-1 text-center transition-all ${
@@ -1456,18 +1460,7 @@ export default function ViewVideoPlayer({
               >
                 {prefs.playbackRate === 1 ? "倍速" : `${prefs.playbackRate}x`}
               </button>
-              <button
-                type="button"
-                onClick={() => setSubtitlesEnabled(entry.full_path, !subtitlesEnabled)}
-                className={`cg-tap inline-flex h-8 items-center gap-1 rounded-full px-2.5 text-xs font-medium ${
-                  subtitlesEnabled
-                    ? "cg-icon-tray cg-accent-text"
-                    : "cg-text-muted hover:cg-text hover:bg-[var(--cg-hover-fill)]"
-                }`}
-              >
-                <Captions className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">双语</span>
-              </button>
+              <SubtitlePicker mode={subtitleMode} onChange={mode => setSubtitleMode(entry.full_path, mode)} />
               <button
                 type="button"
                 onClick={cycleFitMode}

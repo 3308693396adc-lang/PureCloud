@@ -1,7 +1,7 @@
-//! 视频字幕：SRT / WebVTT 解析、旁挂字幕发现、字幕实时翻译（中英双语）。
+//! 视频字幕：SRT / WebVTT / ASS / SSA 解析、旁挂字幕发现和中英互译。
 //!
 //! - 解析器兼容 YouTube 自动字幕的「滚动重复行 + 卡拉 OK 逐词时间戳」格式，自动去重；
-//! - 用户开启双语时，按播放进度向在线服务请求译文。
+//! - 仅当所选语言缺失时，按播放进度请求译文。
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -84,6 +84,36 @@ pub fn parse_subtitle_text(raw: &str) -> Vec<SubtitleCue> {
         .trim_start_matches('\u{feff}')
         .replace("\r\n", "\n")
         .replace('\r', "\n");
+    if normalized.lines().any(|line| line.trim() == "[Events]") {
+        let mut cues = Vec::new();
+        for line in normalized.lines() {
+            let Some(row) = line.trim().strip_prefix("Dialogue:") else {
+                continue;
+            };
+            let parts: Vec<_> = row.splitn(10, ',').collect();
+            if parts.len() != 10 {
+                continue;
+            }
+            let (Some(start), Some(end)) = (parse_timestamp(parts[1]), parse_timestamp(parts[2]))
+            else {
+                continue;
+            };
+            let text = parts[9]
+                .replace("\\N", "\n")
+                .replace("\\n", "\n")
+                .replace("\\h", " ")
+                .lines()
+                .map(strip_markup)
+                .filter(|line| !line.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n");
+            if end > start && !text.is_empty() {
+                cues.push(SubtitleCue { start, end, text });
+            }
+        }
+        cues.sort_by(|a, b| a.start.total_cmp(&b.start));
+        return cues;
+    }
     let rolling = normalized.starts_with("WEBVTT")
         && normalized.split('<').skip(1).any(|part| {
             part.split_once('>').is_some_and(|(tag, _)| {
@@ -178,31 +208,53 @@ pub fn find_sidecar_subtitle_names(
     let mut found: Vec<(String, String)> = Vec::new();
     for name in sibling_names {
         let (stem, ext) = split_stem_ext(name);
-        if !SUBTITLE_EXTS.iter().any(|e| ext.eq_ignore_ascii_case(e)) {
+        if !["ass", "ssa"]
+            .iter()
+            .chain(&SUBTITLE_EXTS)
+            .any(|e| ext.eq_ignore_ascii_case(e))
+        {
             continue;
         }
         let lower = stem.to_lowercase();
-        let lang = if lower == stem_lower {
-            String::new()
-        } else if let Some(rest) = lower.strip_prefix(&format!("{stem_lower}.")) {
-            if rest.is_empty() || rest.len() > 16 || rest.contains(' ') {
-                continue;
-            }
-            rest.to_string()
-        } else {
+        let Some(rest) = lower.strip_prefix(&stem_lower) else {
             continue;
         };
+        let lang = rest.trim_matches([
+            ' ', '.', '-', '_', '[', ']', '(', ')', '【', '】', '（', '）',
+        ]);
+        if !rest.is_empty() {
+            static TAG: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+                regex::Regex::new(concat!(
+                    r"^(?:en|eng|english|zh|zho|chi|chs|cht|cn|zhcn|zheng|chinese|bilingual|",
+                    r"(?:双语|中英双语|中英文|中英|英中|中文|英文|简中|繁中|简英|繁英|简体中文?|繁体中文?|简体|繁体)(?:字幕)?)",
+                    r"(?:[ ._+\-\[\]()]+[a-z0-9]+)*$"
+                )).expect("subtitle language tags")
+            });
+            let code = lang.split(['.', '-', '_']).next().unwrap_or("");
+            let language_code = rest.starts_with('.')
+                && (2..=3).contains(&code.len())
+                && code.bytes().all(|b| b.is_ascii_alphabetic())
+                && !lang.contains(' ');
+            if lang.is_empty()
+                || lang.len() > 64
+                || (!language_code && !TAG.is_match(lang))
+                || (rest == lang && lang.is_ascii())
+            {
+                continue;
+            }
+        }
+        let lang = lang.to_string();
         found.push((name.clone(), lang));
     }
     let rank = |lang: &str| -> u8 {
-        if lang.starts_with("en") {
+        if lang.starts_with("en") || lang.starts_with("英文") {
             0
         } else if lang.is_empty() {
             1
-        } else if lang.starts_with("zh") {
-            3
-        } else {
+        } else if lang.starts_with("zh") || lang.starts_with("ch") || !lang.is_ascii() {
             2
+        } else {
+            3
         }
     };
     found.sort_by(|a, b| rank(&a.1).cmp(&rank(&b.1)).then_with(|| a.0.cmp(&b.0)));
@@ -215,7 +267,7 @@ pub(crate) async fn load_video_subtitles(
     token: &str,
     video_path: &str,
     gateway: Option<&crate::media_gateway::MediaGateway>,
-) -> Result<Vec<SubtitleCue>, String> {
+) -> Result<Vec<Vec<SubtitleCue>>, String> {
     use crate::fs_ops::{
         join_cloud_path, list_directory, normalize_cloud_path, read_file_bytes_limited,
     };
@@ -229,13 +281,17 @@ pub(crate) async fn load_video_subtitles(
     let dedicated_dir = subtitle_directory(video_dir);
     let mut dedicated_dir_unavailable = false;
     let mut read_failed = false;
+    let mut invalid = false;
+    let mut tracks = Vec::new();
+    let mut languages = [false; 2];
     for dir in [dedicated_dir.as_str(), video_dir] {
-        let listing = match list_directory(client, base_url, token, dir, false).await {
+        let listing = match list_directory(client, base_url, token, dir, true).await {
             Ok(listing) => listing,
             Err(_) if dir == dedicated_dir => {
                 dedicated_dir_unavailable = true;
                 continue;
             }
+            Err(_) if !tracks.is_empty() => break,
             Err(err) => return Err(err),
         };
 
@@ -254,10 +310,21 @@ pub(crate) async fn load_video_subtitles(
             .map(|file| file.name)
             .collect::<Vec<_>>();
 
-        for (name, _) in find_sidecar_subtitle_names(video_name, &names)
-            .into_iter()
-            .take(4)
-        {
+        let mut candidates = find_sidecar_subtitle_names(video_name, &names);
+        // Keep the other language reachable even with many regional variants.
+        let mut attempts = 0;
+        while !candidates.is_empty() && attempts < 12 {
+            let index =
+                candidates
+                    .iter()
+                    .position(|(_, tag)| match tag.split(['.', '-', '_']).next() {
+                        Some("en" | "eng" | "english") => !languages[0],
+                        Some("zh" | "chs" | "cht" | "cn") => !languages[1],
+                        _ => true,
+                    });
+            let Some(index) = index else { break };
+            let (name, _) = candidates.remove(index);
+            attempts += 1;
             let path = join_cloud_path(dir, &name);
             let via_gateway = match gateway {
                 Some(gateway) => gateway
@@ -285,12 +352,37 @@ pub(crate) async fn load_video_subtitles(
                 },
             };
             let cues = parse_subtitle_text(&decode_subtitle_bytes(&bytes));
-            if !cues.is_empty() {
-                return Ok(cues);
+            if cues.is_empty() {
+                invalid = true;
+                continue;
+            }
+            let mut present = [false; 2];
+            for line in cues.iter().take(100).flat_map(|cue| cue.text.lines()) {
+                if line.contains(['\u{3002}', '\u{ff0c}'])
+                    || line.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c))
+                {
+                    present[1] = true;
+                } else if line.bytes().any(|b| b.is_ascii_alphabetic()) {
+                    present[0] = true;
+                }
+            }
+            if tracks.is_empty() || (present[0] && !languages[0]) || (present[1] && !languages[1]) {
+                languages[0] |= present[0];
+                languages[1] |= present[1];
+                tracks.push(cues);
+            }
+            if languages == [true, true] {
+                return Ok(tracks);
             }
         }
     }
 
+    if !tracks.is_empty() {
+        return Ok(tracks);
+    }
+    if invalid {
+        return Err("字幕文件没有有效时间轴".into());
+    }
     if read_failed {
         return Err("无法读取字幕文件".into());
     }
@@ -320,11 +412,16 @@ async fn translate_batch(
     client: &reqwest::Client,
     url: &str,
     texts: &[String],
+    target: &str,
 ) -> Result<Vec<String>, String> {
     let form: Vec<_> = texts.iter().map(|text| ("q", text.as_str())).collect();
     let resp = client
         .post(url)
-        .query(&[("client", "gtx"), ("sl", "auto"), ("tl", "zh-CN")])
+        .query(&[
+            ("client", "gtx"),
+            ("sl", if target == "en" { "zh-CN" } else { "auto" }),
+            ("tl", target),
+        ])
         .form(&form)
         .send()
         .await
@@ -359,7 +456,14 @@ fn parse_google_response(value: &Value, expected: usize) -> Result<Vec<String>, 
         .ok_or_else(|| "字幕译文条数或内容异常".into())
 }
 
-pub async fn translate_texts(texts: &[String], proxy: Option<&str>) -> Result<Vec<String>, String> {
+pub async fn translate_texts(
+    texts: &[String],
+    proxy: Option<&str>,
+    target: &str,
+) -> Result<Vec<String>, String> {
+    if !matches!(target, "en" | "zh-CN") {
+        return Err("字幕目标语言无效".into());
+    }
     if texts.is_empty() {
         return Ok(Vec::new());
     }
@@ -371,27 +475,27 @@ pub async fn translate_texts(texts: &[String], proxy: Option<&str>) -> Result<Ve
     }
 
     static CACHE: OnceLock<StdMutex<HashMap<String, String>>> = OnceLock::new();
+    let key = |text: &str| format!("{target}:{text}");
     let cache = CACHE.get_or_init(|| StdMutex::new(HashMap::new()));
     let mut found = HashMap::new();
-    let mut pending = std::collections::HashSet::new();
+    let mut pending = Vec::new();
     {
         let cache = cache.lock().map_err(|_| "字幕翻译缓存不可用")?;
         for text in texts {
-            if let Some(translation) = cache.get(text) {
+            if let Some(translation) = cache.get(&key(text)) {
                 found.insert(text.clone(), translation.clone());
-            } else {
-                pending.insert(text.clone());
+            } else if !pending.contains(text) {
+                pending.push(text.clone());
             }
         }
     }
     if !pending.is_empty() {
-        let pending: Vec<_> = pending.into_iter().collect();
         let client = build_client(proxy, Duration::from_secs(6))?;
-        let translated = translate_batch(&client, GOOGLE_TRANSLATE_URL, &pending).await;
+        let translated = translate_batch(&client, GOOGLE_TRANSLATE_URL, &pending, target).await;
         let translated = match translated {
             Err(_) if proxy.is_some() => {
                 let direct = build_client(None, Duration::from_secs(6))?;
-                translate_batch(&direct, GOOGLE_TRANSLATE_URL, &pending).await?
+                translate_batch(&direct, GOOGLE_TRANSLATE_URL, &pending, target).await?
             }
             result => result?,
         };
@@ -400,7 +504,11 @@ pub async fn translate_texts(texts: &[String], proxy: Option<&str>) -> Result<Ve
         if cache.len() >= 8_000 {
             cache.clear();
         }
-        cache.extend(found.clone());
+        cache.extend(
+            found
+                .iter()
+                .map(|(text, translation)| (key(text), translation.clone())),
+        );
     }
     Ok(texts.iter().map(|text| found[text].clone()).collect())
 }
@@ -454,6 +562,34 @@ talk about search\n \n";
     }
 
     #[test]
+    fn pc031_recognizes_language_suffixes_without_matching_another_episode() {
+        let names = [
+            "Lecture [English].srt",
+            "Lecture 中英双语字幕.srt",
+            "Lecture-简体中文.ass",
+            "Lecture.zh-Hans.en.vtt",
+            "Lecture 2.srt",
+            "Lecture-extra.srt",
+            "Lecture.2025.srt",
+        ];
+        let found = find_sidecar_subtitle_names("Lecture.mp4", &names.map(String::from));
+        assert_eq!(found.len(), 4);
+        for name in &names[..4] {
+            assert!(found.iter().any(|(file, _)| file == name));
+        }
+    }
+
+    #[test]
+    fn pc031_preserves_ass_bilingual_lines_and_commas() {
+        let cues = parse_subtitle_text(
+            "[Events]\nDialogue: 0,0:00:01.20,0:00:04.50,Default,,0,0,0,,{\\an8}你好\\NHello, world!",
+        );
+        assert_eq!(cues.len(), 1);
+        assert_eq!(cues[0].text, "你好\nHello, world!");
+        assert_eq!((cues[0].start, cues[0].end), (1.2, 4.5));
+    }
+
+    #[test]
     fn finds_sidecar_subtitles_for_video() {
         let names: Vec<String> = [
             "Lecture 1.mp4",
@@ -495,9 +631,14 @@ talk about search\n \n";
         assert!(parse_google_response(&g_multi, 3).is_err());
     }
 
-    async fn read_subtitles_from_openlist(
-        exchanges: Vec<(&'static str, Option<&'static str>, String)>,
-    ) -> Vec<SubtitleCue> {
+    type Exchange = (&'static str, Option<&'static str>, String);
+    async fn read_subtitles_from_openlist(exchanges: Vec<Exchange>) -> Vec<SubtitleCue> {
+        let mut result = read_tracks_from_openlist(exchanges).await;
+        assert_eq!(result.len(), 1);
+        result.remove(0)
+    }
+
+    async fn read_tracks_from_openlist(exchanges: Vec<Exchange>) -> Vec<Vec<SubtitleCue>> {
         use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -525,6 +666,9 @@ talk about search\n \n";
                 if let Some(path) = cloud_path {
                     let data: Value = serde_json::from_slice(&request).unwrap();
                     assert_eq!(data["path"], path);
+                    if method_and_target.ends_with("/list") {
+                        assert_eq!(data["refresh"], true);
+                    }
                 }
                 let response = format!(
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -555,6 +699,50 @@ talk about search\n \n";
     }
 
     #[tokio::test]
+    async fn pc031_reads_both_originals_across_directories() {
+        let metadata = json!({"code":200,"data":{"size":80}}).to_string();
+        let tracks = read_tracks_from_openlist(vec![
+            (
+                "POST /api/fs/list",
+                Some("/quark/Study/字幕"),
+                json!({"code":200,"data":{"content":[{"name":"Lecture.en.vtt","is_dir":false}]}})
+                    .to_string(),
+            ),
+            (
+                "POST /api/fs/get",
+                Some("/quark/Study/字幕/Lecture.en.vtt"),
+                metadata.clone(),
+            ),
+            (
+                "GET /d/quark/Study/%E5%AD%97%E5%B9%95/Lecture.en.vtt",
+                None,
+                "WEBVTT\n\n00:01.000 --> 00:04.000\nHello!\n".into(),
+            ),
+            (
+                "POST /api/fs/list",
+                Some("/quark/Study"),
+                json!({"code":200,"data":{"content":[{"name":"Lecture.zh.srt","is_dir":false}]}})
+                    .to_string(),
+            ),
+            (
+                "POST /api/fs/get",
+                Some("/quark/Study/Lecture.zh.srt"),
+                metadata,
+            ),
+            (
+                "GET /d/quark/Study/Lecture.zh.srt",
+                None,
+                "1\n00:00:01,300 --> 00:00:04,500\n你好！\n".into(),
+            ),
+        ])
+        .await;
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[0][0].text, "Hello!");
+        assert_eq!(tracks[1][0].text, "你好！");
+        assert_eq!(tracks[1][0].start, 1.3);
+    }
+
+    #[tokio::test]
     async fn reads_the_dedicated_subtitle_folder_first() {
         assert_eq!(subtitle_directory("/quark/Study"), "/quark/Study/字幕");
         let cues = read_subtitles_from_openlist(vec![
@@ -578,6 +766,11 @@ talk about search\n \n";
                 "GET /d/quark/Study/%E5%AD%97%E5%B9%95/Lecture.en.vtt",
                 None,
                 "WEBVTT\n\n00:02.000 --> 00:04.000\nCurrent caption\n".to_string(),
+            ),
+            (
+                "POST /api/fs/list",
+                Some("/quark/Study"),
+                json!({"code":200,"data":{"content":[]}}).to_string(),
             ),
         ])
         .await;
@@ -682,6 +875,7 @@ talk about search\n \n";
             &client,
             &format!("http://{address}/translate"),
             &["First line.".into(), "Second line.".into()],
+            "zh-CN",
         )
         .await
         .unwrap();
@@ -697,6 +891,25 @@ talk about search\n \n";
         assert_eq!(cues.len(), 2);
         assert_eq!(cues[0].end, 2.0);
         assert_eq!(cues[1].start, 4.0);
+    }
+
+    #[tokio::test]
+    async fn pc031_ingest_keeps_both_available_originals() {
+        let info = json!({"subtitles":{
+            "en":[{"ext":"vtt","data":"WEBVTT\n\n00:01.000 --> 00:02.000\nHello"}],
+            "zh-Hans":[{"ext":"srt","data":"1\n00:01,000 --> 00:02,000\n你好"}]
+        }});
+        let url = "https://example.com/lecture";
+        let tracks = crate::video_captions::ytdlp_caption_tracks(&info, url);
+        let file =
+            crate::video_captions::download_caption_tracks(&reqwest::Client::new(), url, tracks)
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(file.language, "en");
+        let other = file.companion.unwrap();
+        assert_eq!(other.language, "zh-Hans");
+        assert!(std::str::from_utf8(&other.data).unwrap().contains("你好"));
     }
 
     #[test]

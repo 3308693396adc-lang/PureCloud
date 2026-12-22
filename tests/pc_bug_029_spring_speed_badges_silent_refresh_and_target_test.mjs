@@ -307,6 +307,7 @@ function HarnessApp() {
   const [currentPath, setCurrentPath] = useState("/quark");
 
   window.__PC029_API__ = {
+    loadAppModule: () => import("/src/App.tsx"),
     setScene: (s) => setScene(s),
     setIngestOpen: (v) => setIngestOpen(Boolean(v)),
     setDrives: (next) => setDrivesState(next.map((d) => ({ ...d }))),
@@ -806,6 +807,7 @@ describe("PC-BUG-029 弹性下拉、传输提速、封面去遮挡、静默重�
 
   test("4. 问题四：目录连接偶发中断时自动静默退避刷新恢复，全程零错误页且零提示", async () => {
     const silentResult = await cdp.evalAsync(`(async () => {
+      await window.__PC029_API__.loadAppModule();
       window.__PC029_INVOKES__ = [];
       window.__PC029_TOASTS__ = [];
       // 模拟前 2 次 fs_list_dir 均连接中断，第 3 次成功恢复

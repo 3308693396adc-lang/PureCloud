@@ -122,6 +122,9 @@ export interface VideoQualityOption {
   label: string;
   height: number;
   estimated_bytes: number | null;
+  media_kind?: "image" | "video" | null;
+  thumbnail?: string | null;
+  duration_secs?: number | null;
 }
 
 export interface VideoInspectResult {
