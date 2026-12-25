@@ -1282,10 +1282,10 @@ impl AppPaths {
                 }
             }
 
-            // 2. 通过 /proc/self/maps 自动解析当前进程加载的 libcloudglass_lib.so 所在的 arm64 原生库目录
+            // 2. 通过 /proc/self/maps 自动解析当前进程加载的 libpurecloud_lib.so 所在的 arm64 原生库目录
             if let Ok(maps) = std::fs::read_to_string("/proc/self/maps") {
                 for line in maps.lines() {
-                    if line.contains("libcloudglass_lib.so") {
+                    if line.contains("libpurecloud_lib.so") || line.contains("libcloudglass_lib.so") {
                         if let Some(slash_idx) = line.find('/') {
                             let so_path = PathBuf::from(line[slash_idx..].trim());
                             if let Some(native_dir) = so_path.parent() {
@@ -1366,7 +1366,7 @@ impl AppPaths {
 
             if let Ok(maps) = std::fs::read_to_string("/proc/self/maps") {
                 for line in maps.lines() {
-                    if line.contains("libcloudglass_lib.so") {
+                    if line.contains("libpurecloud_lib.so") || line.contains("libcloudglass_lib.so") {
                         if let Some(slash_idx) = line.find('/') {
                             let so_path = PathBuf::from(line[slash_idx..].trim());
                             if let Some(native_dir) = so_path.parent() {

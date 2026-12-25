@@ -26,6 +26,20 @@
           doc.style.backgroundColor = bg;
           var meta = document.querySelector('meta[name="theme-color"]');
           if (meta) meta.setAttribute("content", bg);
+          var bridge = window.CloudGlassAndroid;
+          if (bridge && typeof bridge.getSafeAreaInsetsJson === "function") {
+            var rawInsets = bridge.getSafeAreaInsetsJson();
+            if (typeof rawInsets === "string" && rawInsets) {
+              var ins = JSON.parse(rawInsets);
+              if (ins && typeof ins === "object") {
+                doc.setAttribute("data-cg-edge-to-edge", "1");
+                if (typeof ins.top === "number" && ins.top >= 0) doc.style.setProperty("--cg-safe-top", ins.top + "px");
+                if (typeof ins.right === "number" && ins.right >= 0) doc.style.setProperty("--cg-safe-right", ins.right + "px");
+                if (typeof ins.bottom === "number" && ins.bottom >= 0) doc.style.setProperty("--cg-safe-bottom", ins.bottom + "px");
+                if (typeof ins.left === "number" && ins.left >= 0) doc.style.setProperty("--cg-safe-left", ins.left + "px");
+              }
+            }
+          }
         } catch (_) {}
       })();
     </script>

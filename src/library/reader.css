@@ -6,7 +6,7 @@
   flex-direction: column;
   background: var(--cg-surface-card-solid);
   color: var(--cg-text-primary);
-  padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+  padding: max(env(safe-area-inset-top, 0px), var(--cg-safe-top, 0px)) 0 max(env(safe-area-inset-bottom, 0px), var(--cg-safe-bottom, 0px));
 }
 .pc-reader[data-paper="纸张"] {
   background: #f4ecd8;

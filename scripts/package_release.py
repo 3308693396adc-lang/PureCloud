@@ -113,7 +113,7 @@ def main():
     os.environ["PURECLOUD_ANDROID_VERSION_CODE"] = str(meta["code"])
     app = ROOT / "src-tauri"
     android = android_output(app)
-    inputs = {"PureCloud.exe": app / "target/release/cloudglass.exe",
+    inputs = {"PureCloud.exe": app / "target/release/purecloud.exe",
               "openlist.exe": app / "binaries/openlist.exe"}
     for path in [android, *inputs.values()]:
         if not path.resolve(strict=True).is_relative_to(ROOT) or path.is_symlink():
@@ -145,7 +145,7 @@ def main():
             sums.append(f"{hashlib.sha256(file.read_bytes()).hexdigest()}  {file.name}\n")
         repo = meta["repo"].encode("ascii")
         with zipfile.ZipFile(apk) as z:
-            if not args.offline_candidate and repo not in z.read("lib/arm64-v8a/libcloudglass_lib.so"):
+            if not args.offline_candidate and repo not in z.read("lib/arm64-v8a/libpurecloud_lib.so"):
                 raise ValueError("Android update repository missing")
         signatures = set()
         with zipfile.ZipFile(win) as z:

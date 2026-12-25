@@ -24,7 +24,7 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * CloudGlass 影院级高定自绘控件与矢量图标库（零粗糙默认系统 SeekBar / 零 Unicode 占位图标）
+ * Pure Cloud 影院级高定自绘控件与矢量图标库（零粗糙默认系统 SeekBar / 零 Unicode 占位图标）
  */
 
 /**

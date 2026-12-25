@@ -598,7 +598,7 @@ pub(crate) fn merge_synced_video_cookies_to_dir(
 
     std::fs::create_dir_all(data_dir).map_err(|e| format!("创建数据目录失败: {e}"))?;
     let mut out = String::from(
-        "# Netscape HTTP Cookie File\n# Managed by CloudGlass Portable Video Auth (Zero AppData)\n\n",
+        "# Netscape HTTP Cookie File\n# Managed by Pure Cloud Portable Video Auth (Zero AppData)\n\n",
     );
     for r in &merged {
         out.push_str(&format!(
@@ -755,7 +755,7 @@ pub fn save_video_auth_cookies(
         std::fs::create_dir_all(parent).map_err(|e| format!("创建便携数据目录失败: {e}"))?;
     }
 
-    let mut out = String::from("# Netscape HTTP Cookie File\n# Managed by CloudGlass Portable Video Auth (Zero AppData)\n\n");
+    let mut out = String::from("# Netscape HTTP Cookie File\n# Managed by Pure Cloud Portable Video Auth (Zero AppData)\n\n");
     for r in &merged {
         out.push_str(&format!(
             "{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
@@ -889,7 +889,7 @@ pub fn merge_webview_cookies_to_store(
     }
 
     let mut out = String::from(
-        "# Netscape HTTP Cookie File\n# Managed by CloudGlass Portable Video Auth (Zero AppData)\n\n",
+        "# Netscape HTTP Cookie File\n# Managed by Pure Cloud Portable Video Auth (Zero AppData)\n\n",
     );
     for r in &merged {
         out.push_str(&format!(
@@ -1450,36 +1450,54 @@ const DOUYIN_CAPTURE_INIT_JS: &str = r#"
         : (detail.imagePostInfo && Array.isArray(detail.imagePostInfo.images))
           ? detail.imagePostInfo.images
           : null;
+    function compactVideoObj(iv) {
+      if (!iv || typeof iv !== 'object') return null;
+      var pa = iv.play_addr || iv.playAddr || null;
+      var brList = Array.isArray(iv.bit_rate) ? iv.bit_rate.slice(0, 3).map(function(b) {
+        var bpa = b && (b.play_addr || b.playAddr);
+        return bpa ? { play_addr: { url_list: Array.isArray(bpa.url_list) ? bpa.url_list.slice(0, 2) : (Array.isArray(bpa.urlList) ? bpa.urlList.slice(0, 2) : []), width: bpa.width, height: bpa.height, data_size: bpa.data_size, uri: bpa.uri } } : null;
+      }).filter(Boolean) : [];
+      var brCamel = Array.isArray(iv.bitRateList) ? iv.bitRateList.slice(0, 3).map(function(b) {
+        var arr = Array.isArray(b && b.playAddr) ? b.playAddr : (b && b.playAddr ? [b.playAddr] : []);
+        return { playAddr: arr.slice(0, 2).map(function(p) { return typeof p === 'string' ? p : { src: p && p.src, url: p && p.url }; }) };
+      }) : [];
+      return {
+        width: iv.width,
+        height: iv.height,
+        duration: iv.duration,
+        vid: iv.vid,
+        url_list: Array.isArray(iv.url_list) ? iv.url_list.slice(0, 2) : (Array.isArray(iv.urlList) ? iv.urlList.slice(0, 2) : []),
+        play_addr: pa && !Array.isArray(pa) ? { url_list: Array.isArray(pa.url_list) ? pa.url_list.slice(0, 2) : (Array.isArray(pa.urlList) ? pa.urlList.slice(0, 2) : []), width: pa.width, height: pa.height, data_size: pa.data_size, uri: pa.uri } : null,
+        playAddr: Array.isArray(pa) ? pa.slice(0, 2) : null,
+        bit_rate: brList,
+        bitRateList: brCamel,
+        cover: iv.cover && Array.isArray(iv.cover.url_list) ? { url_list: iv.cover.url_list.slice(0, 1) } : null
+      };
+    }
     if (rawImages && rawImages.length > 0) {
       var compactImages = [];
       for (var k = 0; k < rawImages.length; k++) {
         var img = rawImages[k] || {};
         var entry = {
-          clip_type: img.clip_type,
-          live_photo_type: img.live_photo_type,
-          is_live_photo: img.is_live_photo,
-          media_type: img.media_type,
-          url_list: Array.isArray(img.url_list) ? img.url_list.slice(0, 2) : (Array.isArray(img.urlList) ? img.urlList.slice(0, 2) : [])
+          clip_type: img.clip_type !== undefined ? img.clip_type : img.clipType,
+          live_photo_type: img.live_photo_type !== undefined ? img.live_photo_type : img.livePhotoType,
+          is_live_photo: img.is_live_photo !== undefined ? img.is_live_photo : (img.isLivePhoto || img.livePhoto),
+          media_type: img.media_type !== undefined ? img.media_type : img.mediaType,
+          url_list: Array.isArray(img.url_list) ? img.url_list.slice(0, 3) : (Array.isArray(img.urlList) ? img.urlList.slice(0, 3) : []),
+          download_url_list: Array.isArray(img.download_url_list) ? img.download_url_list.slice(0, 2) : []
         };
-        if (img.video && typeof img.video === 'object') {
-          var iv = img.video;
-          var pa = iv.play_addr || iv.playAddr || null;
-          var brList = Array.isArray(iv.bit_rate) ? iv.bit_rate.slice(0, 2).map(function(b) {
-            var bpa = b && b.play_addr;
-            return bpa ? { play_addr: { url_list: Array.isArray(bpa.url_list) ? bpa.url_list.slice(0, 2) : [], width: bpa.width, height: bpa.height, data_size: bpa.data_size, uri: bpa.uri } } : null;
-          }).filter(Boolean) : [];
-          entry.video = {
-            width: iv.width,
-            height: iv.height,
-            duration: iv.duration,
-            vid: iv.vid,
-            play_addr: pa ? { url_list: Array.isArray(pa.url_list) ? pa.url_list.slice(0, 2) : (Array.isArray(pa.urlList) ? pa.urlList.slice(0, 2) : []), width: pa.width, height: pa.height, data_size: pa.data_size, uri: pa.uri } : null,
-            bit_rate: brList,
-            cover: iv.cover && Array.isArray(iv.cover.url_list) ? { url_list: iv.cover.url_list.slice(0, 1) } : null
-          };
+        var iv = img.video || img.video_info || img.videoInfo || img.live_photo_video || img.livePhotoVideo || (img.live_photo && img.live_photo.video) || (img.livePhoto && img.livePhoto.video) || null;
+        if (iv && typeof iv === 'object') {
+          entry.video = compactVideoObj(iv);
         }
         compactImages.push(entry);
       }
+      var topVideo = detail.video && typeof detail.video === 'object' ? compactVideoObj(detail.video) : null;
+      var topLive = detail.image_info && detail.image_info.live_photo ? {
+        live_photo: typeof detail.image_info.live_photo === 'object' ? {
+          video: compactVideoObj(detail.image_info.live_photo.video)
+        } : detail.image_info.live_photo
+      } : null;
       sendCapture({
         ok: true,
         title: String(detail.desc || document.title || 'Douyin_Media').trim(),
@@ -1492,7 +1510,9 @@ const DOUYIN_CAPTURE_INIT_JS: &str = r#"
           aweme_type: detail.aweme_type,
           desc: detail.desc,
           author: detail.author ? { nickname: detail.author.nickname } : null,
-          images: compactImages
+          images: compactImages,
+          video: topVideo,
+          image_info: topLive
         }
       });
       return true;
@@ -1548,11 +1568,16 @@ const DOUYIN_CAPTURE_INIT_JS: &str = r#"
   }
 
   function inspectJsonText(txt) {
-    if (!txt || txt.indexOf('aweme_detail') === -1) return;
+    if (!txt) return;
+    if (txt.indexOf('aweme_detail') === -1 && txt.indexOf('aweme_list') === -1 && txt.indexOf('item_list') === -1) return;
     try {
       var parsed = JSON.parse(txt);
       if (parsed && parsed.aweme_detail) {
         extractFromAwemeDetail(parsed.aweme_detail);
+      } else if (parsed && Array.isArray(parsed.aweme_list) && parsed.aweme_list.length === 1) {
+        extractFromAwemeDetail(parsed.aweme_list[0]);
+      } else if (parsed && Array.isArray(parsed.item_list) && parsed.item_list.length === 1) {
+        extractFromAwemeDetail(parsed.item_list[0]);
       }
     } catch (_) {}
   }
@@ -1563,7 +1588,7 @@ const DOUYIN_CAPTURE_INIT_JS: &str = r#"
       return origFetch.apply(this, arguments).then(function (resp) {
         try {
           var u = (resp && resp.url) ? String(resp.url) : '';
-          if (u.indexOf('/aweme/v1/web/aweme/detail') !== -1) {
+          if (u.indexOf('/aweme/v1/web/aweme/detail') !== -1 || u.indexOf('/aweme/slidesinfo') !== -1) {
             resp.clone().text().then(inspectJsonText).catch(function () {});
           }
         } catch (_) {}
@@ -1581,7 +1606,7 @@ const DOUYIN_CAPTURE_INIT_JS: &str = r#"
   XMLHttpRequest.prototype.send = function () {
     this.addEventListener('load', function () {
       try {
-        if (this.__cg_url && this.__cg_url.indexOf('/aweme/v1/web/aweme/detail') !== -1) {
+        if (this.__cg_url && (this.__cg_url.indexOf('/aweme/v1/web/aweme/detail') !== -1 || this.__cg_url.indexOf('/aweme/slidesinfo') !== -1)) {
           inspectJsonText(this.responseText);
         }
       } catch (_) {}
@@ -1651,7 +1676,7 @@ async fn resolve_douyin_media_via_webview(
     if let Ok(guard) = douyin_stream_cache().lock() {
         if let Some(cached) = guard.get(clean_url) {
             if cached.cached_at.elapsed() < std::time::Duration::from_secs(600)
-                && !cached.streams.is_empty()
+                && (!cached.streams.is_empty() || cached.aweme_detail.is_some())
             {
                 return Ok(cached.clone());
             }
@@ -2477,9 +2502,6 @@ pub async fn submit_video_ingest_job(
 
     let ext_hint = match input.spec {
         VideoIngestSpec::Image => {
-            if !is_douyin_video_url(&clean_url) {
-                return Err("图片来源不匹配，请重新解析".into());
-            }
             return crate::mobile_video_engine::submit_video_native_job(
                 transfer_engine, paths, resolved_proxy, input, clean_dst,
             ).await;
@@ -2587,6 +2609,27 @@ pub async fn submit_video_ingest_job(
                         if let Ok(dy) =
                             resolve_douyin_media_via_webview(&app_handle, &paths, &clean_url).await
                         {
+                            if let Some(ref detail) = dy.aweme_detail {
+                                let aweme_id = crate::mobile_video_engine::extract_douyin_aweme_id(&clean_url)
+                                    .unwrap_or_else(|| "webview".to_string());
+                                if let Ok(native_media) =
+                                    crate::mobile_video_engine::build_douyin_multimodal_media_from_item(
+                                        &aweme_id,
+                                        detail,
+                                        None,
+                                    )
+                                {
+                                    crate::mobile_video_engine::cache_native_media(&clean_url, native_media);
+                                    return crate::mobile_video_engine::submit_video_native_job(
+                                        transfer_engine,
+                                        paths,
+                                        resolved_proxy,
+                                        input,
+                                        clean_dst,
+                                    )
+                                    .await;
+                                }
+                            }
                             let target_res = input.quality_id.parse::<u32>().ok();
                             if let Some(chosen_stream) = if let Some(req_h) = target_res {
                                 dy.streams

@@ -195,7 +195,7 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
       {isOpen && (
         <div
           key="settings-modal"
-          className="pointer-events-none fixed inset-0 z-50 flex items-end justify-center p-0 sm:items-center sm:p-4"
+          className="cg-safe-modal-frame pointer-events-none fixed inset-0 z-50 flex items-end justify-center sm:items-center"
         >
           <motion.div
             initial={{ opacity: 0 }}
@@ -216,7 +216,7 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
             animate={{ opacity: 1, y: 0, pointerEvents: "auto" }}
             exit={{ opacity: 0, y: 16, pointerEvents: "none" }}
             transition={SPRING_SHEET_ELASTIC}
-            className="liquid-glass-elevated cg-gpu-layer cg-text relative z-10 flex h-[92%] max-h-full w-full max-w-4xl flex-col overflow-hidden rounded-t-[28px] sm:h-[min(86vh,700px)] sm:flex-row sm:rounded-[26px]"
+            className="liquid-glass-elevated cg-gpu-layer cg-text relative z-10 flex h-[92%] max-h-full w-full max-w-4xl flex-col overflow-hidden rounded-t-[28px] pb-[var(--cg-safe-bottom,0px)] sm:h-[min(86vh,700px)] sm:flex-row sm:rounded-[26px] sm:pb-0"
           >
             <SettingsModalContent
               controlledOpen={props.open}

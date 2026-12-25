@@ -147,7 +147,7 @@ export const FloatingActionMenu = memo(function FloatingActionMenu({
 
       <div
         aria-hidden={!visible}
-        className={`pointer-events-none fixed right-4 z-40 flex flex-col items-end gap-2.5 pb-[env(safe-area-inset-bottom)] transition-opacity duration-150 lg:right-7 ${bottomClass} ${
+        className={`pointer-events-none fixed right-4 z-40 flex flex-col items-end gap-2.5 pb-[var(--cg-safe-bottom,env(safe-area-inset-bottom,0px))] transition-opacity duration-150 lg:right-7 ${bottomClass} ${
           visible ? "opacity-100" : "opacity-0"
         }`}
       >

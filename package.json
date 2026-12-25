@@ -1,7 +1,7 @@
 {
-  "name": "cloudglass",
+  "name": "purecloud",
   "private": true,
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "PureCloud 跨网盘管理客户端（Windows 和 Android，开源）",
   "license": "AGPL-3.0-only",
   "type": "module",

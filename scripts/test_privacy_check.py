@@ -31,7 +31,7 @@ class PrivacyTests(unittest.TestCase):
     def test_apk_entries_and_credentials(self):
         files = {"AndroidManifest.xml": b"x", "classes.dex": b"x"}
         arm64 = b"\x7fELF\x02\x01" + bytes(12) + b"\xb7\x00"
-        for lib in ("cloudglass_lib", "openlist", "tsbridge"):
+        for lib in ("purecloud_lib", "openlist", "tsbridge"):
             files["lib/arm64-v8a/lib" + lib + ".so"] = arm64
         def run(extra):
             return audit.package(self.archive({**files, **extra}, "arm64.apk"), ["demo-identity"])[1]
@@ -54,7 +54,7 @@ class PrivacyTests(unittest.TestCase):
         repo = "Example123/PureCloud"
         raw = repo.encode()
         private = ["Example123", "private-name"]
-        for entry in ("PureCloud.exe", "lib/arm64-v8a/libcloudglass_lib.so"):
+        for entry in ("PureCloud.exe", "lib/arm64-v8a/libpurecloud_lib.so"):
             def scan(data):
                 return audit.check(entry, data, private, public_repo=repo)
             self.assertFalse(scan(raw))

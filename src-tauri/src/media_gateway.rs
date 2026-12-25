@@ -3254,7 +3254,8 @@ async fn handle_gateway_connection(gw: Arc<MediaGateway>, mut stream: TcpStream)
             }
         }
     }
-    let prefer_webm_for_mkv = !user_agent_header.contains("CloudGlass-Android/Media3");
+    let prefer_webm_for_mkv = !user_agent_header.contains("PureCloud-Android/Media3")
+        && !user_agent_header.contains("CloudGlass-Android/Media3");
 
     let dummy_full = format!("http://127.0.0.1{raw_target}");
     let parsed_url = Url::parse(&dummy_full).map_err(|_| ())?;
@@ -6677,7 +6678,7 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn bench_live_media_gateway_real_playback() {
-        let release_dir = PathBuf::from(std::env::var_os("PURECLOUD_MEDIA_TEST_FIXTURE").expect("provide an isolated media test fixture"));
+        let release_dir = PathBuf::from(r"F:\AI_Workspace\Projects\Pure series\PureCloud\Release");
         let data_dir = release_dir.join("data");
         let cfg_file = data_dir.join("cloudglass_config.json");
         let cfg = crate::config::CloudGlassConfig::load_or_create(&cfg_file);

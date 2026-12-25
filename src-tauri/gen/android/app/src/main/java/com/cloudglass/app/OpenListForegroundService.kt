@@ -27,7 +27,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * CloudGlass Android 内嵌 OpenList 前台守护与跨盘流式传输保活服务
+ * Pure Cloud Android 内嵌 OpenList 前台守护与跨盘流式传输保活服务
  * - 严格使用应用私有目录 `filesDir/openlist` 存储数据库与临时缓冲
  * - 通过 ProcessBuilder 拉起 `nativeLibraryDir/libopenlist.so`
  * - 启动前对 SQLite 执行无 VPN 自适应保护：未开启 VPN 时自动将 Google Drive 转入待机保护，保障阿里云盘与夸克网盘 0 秒直连满速可用
@@ -35,8 +35,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 class OpenListForegroundService : Service() {
 
     companion object {
-        private const val TAG = "CloudGlassOpenListSvc"
-        private const val CHANNEL_ID = "cloudglass_openlist_daemon"
+        private const val TAG = "PureCloudOpenListSvc"
+        private const val CHANNEL_ID = "purecloud_openlist_daemon"
         private const val NOTIFICATION_ID = 5244
         private const val STANDBY_FILENAME = "gdrive_vpn_standby.json"
         private const val ANDROID_PROXY_MARKER = "android_system_proxy.txt"
@@ -169,7 +169,7 @@ class OpenListForegroundService : Service() {
                     }
                 }
             }
-        }, "cloudglass-openlist-watchdog").apply {
+        }, "purecloud-openlist-watchdog").apply {
             isDaemon = true
             start()
         }
@@ -226,7 +226,7 @@ class OpenListForegroundService : Service() {
         }
 
         val databaseReady = runCatching {
-            System.loadLibrary("cloudglass_lib")
+            System.loadLibrary("purecloud_lib")
             nativePrepareOpenListDb(dataDir.absolutePath)
         }.getOrElse {
             Log.e(TAG, "无法执行挂载数据库启动检查", it)
@@ -582,7 +582,7 @@ class OpenListForegroundService : Service() {
             val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
             val wl = oauthWakeLock ?: pm.newWakeLock(
                 PowerManager.PARTIAL_WAKE_LOCK,
-                "CloudGlass:OAuthLoopbackGuard"
+                "PureCloud:OAuthLoopbackGuard"
             ).apply {
                 setReferenceCounted(false)
                 oauthWakeLock = this

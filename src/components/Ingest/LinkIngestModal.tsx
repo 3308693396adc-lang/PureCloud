@@ -1025,7 +1025,17 @@ function LinkIngestModalBody({
     let enqueuedVideos = 0;
     setSubmittingVideo(true);
     try {
-      if (!isGallery && videoInfo?.thumbnail) {
+      if (isGallery) {
+        for (const item of selectedMediaItems) {
+          if (!isImageMediaOption(item) && (item.thumbnail || videoInfo?.thumbnail)) {
+            registerPendingVideoCover(
+              videoInfo?.safe_base_name || videoInfo?.title || "",
+              item.thumbnail || videoInfo?.thumbnail || ""
+            );
+            break;
+          }
+        }
+      } else if (videoInfo?.thumbnail) {
         registerPendingVideoCover(
           videoInfo.safe_base_name || videoInfo.title,
           videoInfo.thumbnail
@@ -1169,7 +1179,7 @@ function LinkIngestModalBody({
     <div
       role="dialog"
       aria-label="链接解析"
-      className="pointer-events-none fixed inset-0 z-50 flex items-end justify-center p-0 sm:items-center sm:p-4"
+      className="cg-safe-modal-frame pointer-events-none fixed inset-0 z-50 flex items-end justify-center sm:items-center"
     >
       <motion.div
         initial={{ opacity: 0 }}
@@ -1227,7 +1237,11 @@ function LinkIngestModalBody({
         </div>
 
         {/* 主体滚动区 */}
-        <div className="cg-panel-body flex-1 space-y-3.5 overflow-y-auto p-4 text-xs sm:p-5">
+        <div
+          className={`cg-panel-body flex-1 space-y-3.5 overflow-y-auto p-4 text-xs sm:p-5 ${
+            hasResolvedContent ? "" : "pb-[calc(1rem+var(--cg-safe-bottom,0px))] sm:pb-5"
+          }`}
+        >
           {/* 1. 输入框 */}
           <section className="cg-card space-y-2.5 rounded-2xl p-3.5">
             <textarea
@@ -2133,7 +2147,7 @@ function LinkIngestModalBody({
 
         {/* 底部操作栏 */}
         {hasResolvedContent && (
-          <div className="cg-divider cg-panel-header flex shrink-0 items-center justify-between gap-3 border-t px-5 py-3 sm:px-6">
+          <div className="cg-divider cg-panel-header cg-safe-sheet-bottom flex shrink-0 items-center justify-between gap-3 border-t px-5 pt-3 sm:px-6">
             <span className="cg-text-muted truncate text-[11px]">{footerSummary}</span>
             <div className="flex shrink-0 items-center gap-2">
               <button

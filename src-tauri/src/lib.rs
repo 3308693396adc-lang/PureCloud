@@ -3669,7 +3669,7 @@ fn setup_desktop_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>
         &[&show_item, &ingest_item, &bridge_item, &sep, &quit_item],
     )?;
 
-    let mut builder = TrayIconBuilder::with_id("cloudglass-tray")
+    let mut builder = TrayIconBuilder::with_id("purecloud-tray")
         .tooltip("PureCloud")
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -4508,7 +4508,7 @@ pub fn run() {
     };
     let app = builder
         .build(tauri::generate_context!())
-        .expect("构建 CloudGlass Tauri 应用实例失败");
+        .expect("构建 Pure Cloud Tauri 应用实例失败");
 
     app.run(move |app_handle, event| {
         if let RunEvent::Exit = event {

@@ -2,7 +2,10 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
 import { AppErrorBoundary } from "./components/ui/AppErrorBoundary";
-import { notifyAndroidFirstPaintReady } from "./utils/androidBridge";
+import {
+  notifyAndroidFirstPaintReady,
+  syncAndroidSafeAreaInsetsFromBridge,
+} from "./utils/androidBridge";
 import {
   applyInkColor,
   applyThemeMode,
@@ -11,7 +14,8 @@ import {
 } from "./utils/theme";
 import "./styles/index.css";
 
-// 首帧挂载前即刻注入持久化主题模式与强调色
+// 首帧挂载前即刻注入持久化主题模式、强调色与 Android Edge-to-Edge 安全区
+syncAndroidSafeAreaInsetsFromBridge();
 applyThemeMode(getCachedThemeMode());
 applyInkColor(getCachedInkColor());
 

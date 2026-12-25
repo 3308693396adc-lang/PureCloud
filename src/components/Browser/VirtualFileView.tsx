@@ -333,7 +333,7 @@ const FileListRow = memo(function FileListRow({
         if (isMountRoot) return;
         e.dataTransfer.effectAllowed = "copyMove";
         e.dataTransfer.setData(
-          "application/x-cloudglass-entry",
+          "application/x-purecloud-entry",
           JSON.stringify(entry)
         );
         onCloudDragStateChange?.(true);
@@ -527,7 +527,7 @@ const FileGridCard = memo(function FileGridCard({
         if (isMountRoot) return;
         e.dataTransfer.effectAllowed = "copyMove";
         e.dataTransfer.setData(
-          "application/x-cloudglass-entry",
+          "application/x-purecloud-entry",
           JSON.stringify(entry)
         );
         onCloudDragStateChange?.(true);

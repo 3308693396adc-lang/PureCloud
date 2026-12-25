@@ -411,7 +411,7 @@ fn get_or_build_probe_client(resolved: &ResolvedProxy) -> Result<reqwest::Client
         .pool_idle_timeout(Duration::from_secs(60))
         .redirect(reqwest::redirect::Policy::none())
         .tcp_keepalive(Duration::from_secs(30))
-        .user_agent(concat!("CloudGlass-NetProbe/", env!("CARGO_PKG_VERSION")));
+        .user_agent(concat!("PureCloud-NetProbe/", env!("CARGO_PKG_VERSION")));
 
     builder = if let Some(ref proxy_url) = resolved.effective_proxy {
         let px = reqwest::Proxy::all(proxy_url)

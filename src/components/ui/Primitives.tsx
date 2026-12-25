@@ -650,7 +650,7 @@ export function CgDialogFrame({
 }) {
   useRegisterModalWindowOverlay(true);
   return (
-    <div className="pointer-events-none fixed inset-0 z-50 flex items-end justify-center p-0 sm:items-center sm:p-4">
+    <div className="cg-safe-modal-frame pointer-events-none fixed inset-0 z-50 flex items-end justify-center sm:items-center">
       <motion.div
         initial={{ opacity: 0 }}
         animate={{ opacity: 1, pointerEvents: "auto" }}
@@ -669,7 +669,7 @@ export function CgDialogFrame({
         exit={{ opacity: 0, y: 12, pointerEvents: "none" }}
         transition={SPRING_SHEET_ELASTIC}
         onClick={(e) => e.stopPropagation()}
-        className={`liquid-glass-elevated cg-gpu-layer cg-text relative z-10 max-h-full w-full ${maxWidthClass} overflow-y-auto rounded-t-[28px] p-5 pb-6 sm:rounded-[26px] sm:p-6`}
+        className={`liquid-glass-elevated cg-gpu-layer cg-text relative z-10 max-h-full w-full ${maxWidthClass} overflow-y-auto rounded-t-[28px] p-5 pb-[calc(1.5rem+var(--cg-safe-bottom,0px))] sm:rounded-[26px] sm:p-6`}
       >
         <div
           aria-hidden="true"

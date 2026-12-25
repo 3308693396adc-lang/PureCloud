@@ -1,10 +1,13 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
-    <style name="Theme.cloudglass" parent="Theme.Material3.DayNight.NoActionBar">
+    <style name="Theme.purecloud" parent="Theme.Material3.DayNight.NoActionBar">
         <item name="android:windowBackground">#121214</item>
         <item name="android:colorBackground">#121214</item>
         <item name="android:windowSplashScreenBackground">#121214</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:enforceStatusBarContrast">false</item>
+        <item name="android:enforceNavigationBarContrast">false</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">always</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:forceDarkAllowed">false</item>
     </style>

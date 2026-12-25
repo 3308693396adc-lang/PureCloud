@@ -807,7 +807,7 @@ fn extract_pornhub_uploader(html: &str) -> Option<String> {
 pub fn extract_douyin_aweme_id(url_str: &str) -> Option<String> {
     if let Ok(parsed) = Url::parse(url_str) {
         for (k, v) in parsed.query_pairs() {
-            if k == "modal_id" || k == "aweme_id" {
+            if k == "modal_id" || k == "aweme_id" || k == "item_id" {
                 let d: String = v.chars().filter(|c| c.is_ascii_digit()).collect();
                 if d.len() >= 15 {
                     return Some(d);
@@ -841,27 +841,10 @@ fn douyin_images(item: &Value) -> Option<&Vec<Value>> {
     .find_map(|path| item.pointer(path)?.as_array().filter(|a| !a.is_empty()))
 }
 
-fn douyin_has_multimodal_hint(item: &Value) -> bool {
-    if matches!(item.get("aweme_type").and_then(Value::as_u64), Some(2 | 68 | 150)) {
-        return true;
-    }
-    if item
-        .get("is_slides")
-        .or_else(|| item.get("isSlides"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
-        return true;
-    }
-    if item
-        .get("media_type")
-        .or_else(|| item.get("mediaType"))
-        .and_then(Value::as_u64)
-        == Some(4)
-    {
-        return true;
-    }
-    item.get("image_post_info").is_some() || item.get("imagePostInfo").is_some()
+fn json_as_u64_flexible(v: &Value) -> Option<u64> {
+    v.as_u64()
+        .or_else(|| v.as_i64().and_then(|n| u64::try_from(n).ok()))
+        .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
 }
 
 fn is_audio_only_media_url(raw: &str) -> bool {
@@ -871,6 +854,20 @@ fn is_audio_only_media_url(raw: &str) -> bool {
             || lower.ends_with(".m4a")
             || lower.ends_with(".aac")
             || lower.ends_with(".wav")
+    })
+}
+
+fn is_image_media_url(raw: &str) -> bool {
+    Url::parse(raw).is_ok_and(|u| {
+        let lower = u.path().to_ascii_lowercase();
+        lower.ends_with(".jpg")
+            || lower.ends_with(".jpeg")
+            || lower.ends_with(".png")
+            || lower.ends_with(".webp")
+            || lower.ends_with(".gif")
+            || lower.ends_with(".heic")
+            || lower.ends_with(".heif")
+            || lower.ends_with(".avif")
     })
 }
 
@@ -886,7 +883,7 @@ fn is_video_media_url(raw: &str) -> bool {
 }
 
 fn extract_douyin_item_image_url(image: &Value) -> Option<(String, String)> {
-    let url = [
+    let candidates: Vec<(Url, &'static str)> = [
         "/url_list",
         "/urlList",
         "/download_url_list",
@@ -899,17 +896,69 @@ fn extract_douyin_item_image_url(image: &Value) -> Option<(String, String)> {
     .iter()
     .filter_map(|path| image.pointer(path)?.as_array())
     .flatten()
-    .filter_map(Value::as_str)
+    .filter_map(|item| {
+        item.as_str()
+            .or_else(|| item.get("url").and_then(Value::as_str))
+            .or_else(|| item.get("src").and_then(Value::as_str))
+    })
     .map(|s| s.replace("\\u002F", "/").replace("\\/", "/"))
     .filter(|s| !is_video_media_url(s) && !is_audio_only_media_url(s))
     .filter_map(|s| Url::parse(&s).ok())
-    .find(|u| matches!(u.scheme(), "https" | "http") && u.host_str().is_some())?;
-    let path = url.path().to_ascii_lowercase();
-    let ext = ["webp", "png", "gif", "avif", "heic", "jpeg"]
-        .into_iter()
-        .find(|ext| path.ends_with(&format!(".{ext}")))
-        .unwrap_or("jpg");
-    Some((url.to_string(), ext.to_string()))
+    .filter(|u| matches!(u.scheme(), "https" | "http") && u.host_str().is_some())
+    .map(|u| {
+        let path = u.path().to_ascii_lowercase();
+        let ext = ["webp", "png", "gif", "avif", "heic", "jpeg"]
+            .into_iter()
+            .find(|ext| path.ends_with(&format!(".{ext}")))
+            .unwrap_or("jpg");
+        (u, ext)
+    })
+    .collect();
+
+    // 优先选择跨平台通用图片格式（jpg/jpeg/png/webp/gif），其次才降级到 heic/avif，避免手机/电脑预览与下载兼容问题
+    let chosen = candidates
+        .iter()
+        .find(|(_, ext)| matches!(*ext, "jpg" | "jpeg" | "png" | "webp" | "gif"))
+        .or_else(|| candidates.first())?;
+    Some((chosen.0.to_string(), chosen.1.to_string()))
+}
+
+fn pick_clean_douyin_video_url_from_value(val: &Value) -> Option<String> {
+    let check_raw = |raw: &str| -> Option<String> {
+        let clean = convert_douyin_watermark_url_to_clean(raw.trim());
+        if clean.is_empty()
+            || is_audio_only_media_url(&clean)
+            || is_image_media_url(&clean)
+        {
+            return None;
+        }
+        Url::parse(&clean)
+            .ok()
+            .filter(|p| matches!(p.scheme(), "https" | "http") && p.host_str().is_some())
+            .map(|_| clean)
+    };
+
+    if let Some(s) = val.as_str() {
+        return check_raw(s);
+    }
+    if let Some(arr) = val.as_array() {
+        for elem in arr {
+            if let Some(found) = pick_clean_douyin_video_url_from_value(elem) {
+                return Some(found);
+            }
+        }
+        return None;
+    }
+    if let Some(obj) = val.as_object() {
+        for key in ["url_list", "urlList", "src", "url"] {
+            if let Some(sub) = obj.get(key) {
+                if let Some(found) = pick_clean_douyin_video_url_from_value(sub) {
+                    return Some(found);
+                }
+            }
+        }
+    }
+    None
 }
 
 struct DouyinEmbeddedVideo {
@@ -924,8 +973,8 @@ fn extract_douyin_video_object(vid_obj: &Value) -> Option<DouyinEmbeddedVideo> {
     if !vid_obj.is_object() {
         return None;
     }
-    let src_w = vid_obj.get("width").and_then(Value::as_u64).unwrap_or(0) as u32;
-    let src_h = vid_obj.get("height").and_then(Value::as_u64).unwrap_or(0) as u32;
+    let src_w = vid_obj.get("width").and_then(json_as_u64_flexible).unwrap_or(0) as u32;
+    let src_h = vid_obj.get("height").and_then(json_as_u64_flexible).unwrap_or(0) as u32;
     let duration_secs = vid_obj
         .get("duration")
         .and_then(Value::as_f64)
@@ -943,37 +992,31 @@ fn extract_douyin_video_object(vid_obj: &Value) -> Option<DouyinEmbeddedVideo> {
     .filter(|s| Url::parse(s).is_ok_and(|u| matches!(u.scheme(), "https" | "http") && u.host_str().is_some()));
 
     let mut best_candidate: Option<(u32, u64, String)> = None;
-    for br_path in ["/bit_rate", "/bitRate"] {
+    for br_path in ["/bit_rate", "/bitRate", "/bitRateList", "/bit_rate_list"] {
         if let Some(bit_rates) = vid_obj.pointer(br_path).and_then(Value::as_array) {
             for br in bit_rates {
                 let pa = br
                     .get("play_addr")
                     .or_else(|| br.get("playAddr"))
                     .unwrap_or(br);
-                let url_opt = pa
-                    .get("url_list")
-                    .or_else(|| pa.get("urlList"))
-                    .and_then(Value::as_array)
-                    .and_then(|arr| {
-                        arr.iter()
-                            .filter_map(Value::as_str)
-                            .map(convert_douyin_watermark_url_to_clean)
-                            .find(|u| {
-                                !is_audio_only_media_url(u)
-                                    && Url::parse(u).is_ok_and(|p| {
-                                        matches!(p.scheme(), "https" | "http")
-                                            && p.host_str().is_some()
-                                    })
-                            })
-                    });
-                if let Some(clean_u) = url_opt {
-                    let w = pa.get("width").and_then(Value::as_u64).unwrap_or(src_w as u64) as u32;
-                    let h = pa.get("height").and_then(Value::as_u64).unwrap_or(src_h as u64) as u32;
+                if let Some(clean_u) = pick_clean_douyin_video_url_from_value(pa) {
+                    let w = pa
+                        .get("width")
+                        .or_else(|| br.get("width"))
+                        .and_then(json_as_u64_flexible)
+                        .unwrap_or(src_w as u64) as u32;
+                    let h = pa
+                        .get("height")
+                        .or_else(|| br.get("height"))
+                        .and_then(json_as_u64_flexible)
+                        .unwrap_or(src_h as u64) as u32;
                     let short_edge = if w > 0 && h > 0 { w.min(h) } else { h.max(w) };
                     let sz = pa
                         .get("data_size")
                         .or_else(|| pa.get("dataSize"))
-                        .and_then(Value::as_u64)
+                        .or_else(|| br.get("data_size"))
+                        .or_else(|| br.get("dataSize"))
+                        .and_then(json_as_u64_flexible)
                         .unwrap_or(0);
                     let replace = best_candidate
                         .as_ref()
@@ -999,33 +1042,33 @@ fn extract_douyin_video_object(vid_obj: &Value) -> Option<DouyinEmbeddedVideo> {
     for list_path in [
         "/play_addr/url_list",
         "/playAddr/urlList",
+        "/play_addr",
+        "/playAddr",
         "/play_addr_h264/url_list",
         "/download_addr/url_list",
+        "/play_url/url_list",
+        "/playUrl/urlList",
+        "/play_url",
+        "/playUrl",
         "/url_list",
+        "/urlList",
+        "/url",
+        "/src",
     ] {
-        if let Some(arr) = vid_obj.pointer(list_path).and_then(Value::as_array) {
-            if let Some(clean_u) = arr
-                .iter()
-                .filter_map(Value::as_str)
-                .map(convert_douyin_watermark_url_to_clean)
-                .find(|u| {
-                    !is_audio_only_media_url(u)
-                        && Url::parse(u).is_ok_and(|p| {
-                            matches!(p.scheme(), "https" | "http") && p.host_str().is_some()
-                        })
-                })
-            {
+        if let Some(node) = vid_obj.pointer(list_path) {
+            if let Some(clean_u) = pick_clean_douyin_video_url_from_value(node) {
                 let pa = vid_obj
                     .get("play_addr")
                     .or_else(|| vid_obj.get("playAddr"))
+                    .filter(|v| v.is_object())
                     .unwrap_or(vid_obj);
-                let w = pa.get("width").and_then(Value::as_u64).unwrap_or(src_w as u64) as u32;
-                let h = pa.get("height").and_then(Value::as_u64).unwrap_or(src_h as u64) as u32;
+                let w = pa.get("width").and_then(json_as_u64_flexible).unwrap_or(src_w as u64) as u32;
+                let h = pa.get("height").and_then(json_as_u64_flexible).unwrap_or(src_h as u64) as u32;
                 let short_edge = if w > 0 && h > 0 { w.min(h) } else { h.max(w) };
                 let sz = pa
                     .get("data_size")
                     .or_else(|| pa.get("dataSize"))
-                    .and_then(Value::as_u64)
+                    .and_then(json_as_u64_flexible)
                     .filter(|&n| n > 0);
                 return Some(DouyinEmbeddedVideo {
                     url: clean_u,
@@ -1044,7 +1087,13 @@ fn extract_douyin_video_object(vid_obj: &Value) -> Option<DouyinEmbeddedVideo> {
         .or_else(|| vid_obj.get("vid"))
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|s| !s.is_empty() && !s.ends_with(".mp3") && !s.ends_with(".m4a") && !s.starts_with("http"));
+        .filter(|s| {
+            !s.is_empty()
+                && !s.ends_with(".mp3")
+                && !s.ends_with(".m4a")
+                && !s.ends_with(".aac")
+                && !s.starts_with("http")
+        });
     if let Some(video_id) = uri {
         let short_edge = if src_w > 0 && src_h > 0 {
             src_w.min(src_h)
@@ -1067,8 +1116,23 @@ fn extract_douyin_video_object(vid_obj: &Value) -> Option<DouyinEmbeddedVideo> {
 }
 
 fn extract_douyin_entry_video(entry: &Value) -> Option<DouyinEmbeddedVideo> {
-    for key in ["video", "video_info", "videoInfo", "live_photo_video", "livePhotoVideo"] {
+    for key in [
+        "video",
+        "video_info",
+        "videoInfo",
+        "live_photo_video",
+        "livePhotoVideo",
+        "live_photo",
+        "livePhoto",
+        "live_photo_info",
+        "livePhotoInfo",
+    ] {
         if let Some(vid_obj) = entry.get(key) {
+            if let Some(nested) = vid_obj.get("video") {
+                if let Some(found) = extract_douyin_video_object(nested) {
+                    return Some(found);
+                }
+            }
             if let Some(found) = extract_douyin_video_object(vid_obj) {
                 return Some(found);
             }
@@ -1081,28 +1145,65 @@ fn douyin_entry_expects_video(entry: &Value) -> bool {
     let clip_type = entry
         .get("clip_type")
         .or_else(|| entry.get("clipType"))
-        .and_then(Value::as_u64);
+        .and_then(json_as_u64_flexible);
     let live_photo_type = entry
         .get("live_photo_type")
         .or_else(|| entry.get("livePhotoType"))
-        .and_then(Value::as_u64)
+        .and_then(json_as_u64_flexible)
         .unwrap_or(0);
     let is_live = entry
         .get("is_live_photo")
         .or_else(|| entry.get("isLivePhoto"))
+        .or_else(|| entry.get("livePhoto"))
         .and_then(Value::as_bool)
-        .unwrap_or(false);
+        .unwrap_or(false)
+        || entry.get("live_photo").is_some_and(|v| v == &Value::Bool(true) || v.is_object())
+        || entry.get("livePhoto").is_some_and(Value::is_object);
     let media_type = entry
         .get("media_type")
         .or_else(|| entry.get("mediaType"))
-        .and_then(Value::as_u64);
-    matches!(clip_type, Some(2 | 3)) || live_photo_type > 0 || is_live || media_type == Some(4)
+        .and_then(json_as_u64_flexible);
+    matches!(clip_type, Some(2 | 3 | 4 | 5)) || live_photo_type > 0 || is_live || media_type == Some(4)
 }
 
 fn douyin_images_missing_expected_video(images: &[Value]) -> bool {
     images
         .iter()
         .any(|entry| douyin_entry_expects_video(entry) && extract_douyin_entry_video(entry).is_none())
+}
+
+fn extract_douyin_top_live_photo_video(item: &Value) -> Option<DouyinEmbeddedVideo> {
+    for ptr in [
+        "/image_info/live_photo/video",
+        "/image_info/live_photo_info/video",
+        "/image_info/live_photo",
+        "/live_photo/video",
+        "/live_photo",
+    ] {
+        if let Some(v) = item.pointer(ptr) {
+            if let Some(found) = extract_douyin_video_object(v) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+fn douyin_item_video_slide_count(item: &Value) -> usize {
+    let from_images = douyin_images(item)
+        .map(|imgs| {
+            imgs.iter()
+                .filter(|entry| extract_douyin_entry_video(entry).is_some())
+                .count()
+        })
+        .unwrap_or(0);
+    if from_images > 0 {
+        from_images
+    } else if extract_douyin_top_live_photo_video(item).is_some() {
+        1
+    } else {
+        0
+    }
 }
 
 fn douyin_multimodal_variants(
@@ -1128,29 +1229,47 @@ fn douyin_multimodal_variants(
     let mut slides: Vec<RawSlide> = Vec::new();
     let mut has_video_item = false;
     let mut has_image_item = false;
+    let top_live_video = extract_douyin_top_live_photo_video(item);
 
     for (idx, entry) in images.iter().enumerate() {
         let n = idx + 1;
         let image_opt = extract_douyin_item_image_url(entry);
-        let video_opt = extract_douyin_entry_video(entry);
+        let mut video_opt = extract_douyin_entry_video(entry);
+        let mut from_top_live = false;
+        if video_opt.is_none() && idx == 0 {
+            if let Some(ref lv) = top_live_video {
+                video_opt = Some(DouyinEmbeddedVideo {
+                    url: lv.url.clone(),
+                    height: lv.height,
+                    estimated_bytes: lv.estimated_bytes,
+                    duration_secs: lv.duration_secs,
+                    cover_url: lv.cover_url.clone(),
+                });
+                from_top_live = true;
+            }
+        }
         let clip_type = entry
             .get("clip_type")
             .or_else(|| entry.get("clipType"))
-            .and_then(Value::as_u64);
+            .and_then(json_as_u64_flexible);
         let live_photo_type = entry
             .get("live_photo_type")
             .or_else(|| entry.get("livePhotoType"))
-            .and_then(Value::as_u64)
+            .and_then(json_as_u64_flexible)
             .unwrap_or(0);
-        let is_live_flag = entry
-            .get("is_live_photo")
-            .or_else(|| entry.get("isLivePhoto"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        let is_live_flag = from_top_live
+            || entry
+                .get("is_live_photo")
+                .or_else(|| entry.get("isLivePhoto"))
+                .or_else(|| entry.get("livePhoto"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            || entry.get("live_photo").is_some_and(|v| v == &Value::Bool(true) || v.is_object())
+            || entry.get("livePhoto").is_some_and(Value::is_object);
         let media_type = entry
             .get("media_type")
             .or_else(|| entry.get("mediaType"))
-            .and_then(Value::as_u64);
+            .and_then(json_as_u64_flexible);
 
         match (image_opt, video_opt) {
             (Some((url, ext)), None) => {
@@ -1163,11 +1282,11 @@ fn douyin_multimodal_variants(
                 });
             }
             (img_opt, Some(video)) => {
-                let is_pure_video = clip_type == Some(3)
+                let is_pure_video = matches!(clip_type, Some(3 | 4))
                     || media_type == Some(4)
                     || img_opt.is_none();
                 let is_live_photo = !is_pure_video
-                    && (clip_type == Some(2) || live_photo_type > 0 || is_live_flag);
+                    && (matches!(clip_type, Some(2 | 5)) || live_photo_type > 0 || is_live_flag);
                 let is_long_video = !is_pure_video
                     && !is_live_photo
                     && video.duration_secs.unwrap_or(0.0) >= 4.0;
@@ -1199,12 +1318,12 @@ fn douyin_multimodal_variants(
         }
     }
 
-    // 兜底：若 images 仅含静态图，但顶层 item.video 为非纯图集占位的独立有效视频（如非 aweme_type 68/2），同时暴露该视频供选择
-    let aweme_type = item.get("aweme_type").and_then(Value::as_u64);
-    if !has_video_item && !matches!(aweme_type, Some(2 | 68)) {
+    // 兜底：若 images 仅含静态图，但顶层 item.video 为真实有效视频（宽/高/时长均 > 0 且提取到非音频/非图片真实视频流），
+    // 一并暴露为视频项供用户与图片同屏自由勾选（兼容 aweme_type 68/150 混排作品）
+    if !has_video_item {
         if let Some(top_vid_obj) = item.get("video") {
-            let w = top_vid_obj.get("width").and_then(Value::as_u64).unwrap_or(0);
-            let h = top_vid_obj.get("height").and_then(Value::as_u64).unwrap_or(0);
+            let w = top_vid_obj.get("width").and_then(json_as_u64_flexible).unwrap_or(0);
+            let h = top_vid_obj.get("height").and_then(json_as_u64_flexible).unwrap_or(0);
             let dur = top_vid_obj.get("duration").and_then(Value::as_f64).unwrap_or(0.0);
             if w > 0 && h > 0 && dur > 0.0 {
                 if let Some(video) = extract_douyin_video_object(top_vid_obj) {
@@ -1394,8 +1513,8 @@ fn image_extension(bytes: &[u8]) -> Option<&'static str> {
     else {
         match bytes.get(4..12)? {
             b"ftypavif" | b"ftypavis" => Some("avif"),
-            b"ftypheic" | b"ftypheix" => Some("heic"),
-            b"ftypmif1" => Some("heif"),
+            b"ftypheic" | b"ftypheix" | b"ftyphevc" | b"ftyphevx" => Some("heic"),
+            b"ftypmif1" | b"ftypmsf1" => Some("heif"),
             _ => None,
         }
     }
@@ -1431,14 +1550,24 @@ pub fn find_douyin_aweme_node(val: &Value) -> Option<&Value> {
 fn find_douyin_video_info_res(val: &Value) -> Option<&Value> {
     if let Some(loader) = val.get("loaderData").and_then(|v| v.as_object()) {
         for child in loader.values() {
-            if let Some(res) = child.get("videoInfoRes") {
-                if res.is_object() {
-                    return Some(res);
+            for key in ["videoInfoRes", "videoInfo", "noteInfoRes", "slidesInfoRes", "detailInfoRes"] {
+                if let Some(res) = child.get(key) {
+                    if res.is_object() {
+                        return Some(res);
+                    }
                 }
             }
         }
     }
     None
+}
+
+fn is_douyin_waf_html(html: &str) -> bool {
+    let head = html.get(..html.len().min(6000)).unwrap_or(html).to_ascii_lowercase();
+    head.contains("waf_js")
+        || head.contains("wafchallengeid")
+        || head.contains("argus-csp-token")
+        || head.contains("/waf-jschallenge/")
 }
 
 pub fn convert_douyin_watermark_url_to_clean(raw_url: &str) -> String {
@@ -1510,6 +1639,9 @@ async fn resolve_douyin_native(
                 .await
                 .ok()?
                 .ok()?;
+            if is_douyin_waf_html(&html) {
+                return None;
+            }
             let router_json = extract_douyin_router_json(&html)?;
             if let Some(res) = find_douyin_video_info_res(&router_json) {
                 if let Some(first_item) = res.pointer("/item_list/0").filter(|v| v.is_object()) {
@@ -1529,20 +1661,23 @@ async fn resolve_douyin_native(
         }
     };
 
-    // 最多重试 3~4 次：首次请求让服务端下发 ttwid Cookie，后续请求即可稳定拿回完整 _ROUTER_DATA
+    // 最多重试 3~4 次：首次请求让服务端下发 ttwid Cookie，后续请求即可稳定拿回完整 _ROUTER_DATA。
+    // 图文/混排链接优先探测 /share/note/（SSR _ROUTER_DATA 命中率最高），其次 /share/slides/ 与 /share/video/。
     let attempts: Vec<String> = if gallery_page {
         vec![
-            slides_page.clone(),
             note_page.clone(),
-            video_page.clone(),
             slides_page.clone(),
+            video_page.clone(),
+            note_page.clone(),
         ]
     } else {
         vec![video_page.clone(), video_page.clone(), video_page.clone()]
     };
 
+    let mut fetched_urls: HashSet<String> = HashSet::new();
     for (attempt, candidate_url) in attempts.iter().enumerate() {
         share_url = candidate_url.clone();
+        fetched_urls.insert(candidate_url.clone());
         match fetch_page_item(candidate_url.clone()).await {
             Some(Ok(found)) => {
                 if gallery_page && douyin_images(&found).is_none() {
@@ -1567,23 +1702,24 @@ async fn resolve_douyin_native(
         }
     }
 
-    // 关键：抖音多模态（图文+视频混排 / 实况图文）短链常跳转至 /share/video/{id}/ 且该页可能隐去或裁剪 images 列表。
-    // 当 video 页未拿到 images（或拿到的 images 中实况/视频项缺失内嵌 video 流）时，自动轻量探测 /share/slides/ 与 /share/note/。
+    // 关键：抖音多模态（图文+视频混排 / 实况图文）短链常跳转至 /share/video/{id}/ 且该页常隐去 images 列表或裁剪掉其中视频项的 video/clip_type 字段。
+    // 当未拿到 images、缺失预期视频、或拿到 images 但尚未发现任何内嵌视频项时，主动探测 /share/note/ 与 /share/slides/ 并择优合并。
     let needs_slides_probe = match matched_item.as_ref() {
         Some(item) => {
             douyin_images(item).is_none()
                 || douyin_images(item).is_some_and(|imgs| douyin_images_missing_expected_video(imgs))
+                || (douyin_images(item).is_some() && douyin_item_video_slide_count(item) == 0)
         }
         None => !gallery_page && filter_reason.is_none(),
     };
 
     if needs_slides_probe {
-        let probe_urls: Vec<String> = if matched_item.as_ref().is_some_and(douyin_has_multimodal_hint) {
-            vec![slides_page.clone(), note_page.clone()]
-        } else {
-            vec![slides_page.clone()]
-        };
+        let probe_urls = vec![note_page.clone(), slides_page.clone()];
         for probe_url in probe_urls {
+            if fetched_urls.contains(&probe_url) && matched_item.as_ref().and_then(douyin_images).is_some() {
+                continue;
+            }
+            fetched_urls.insert(probe_url.clone());
             if let Some(Ok(slides_item)) = fetch_page_item(probe_url.clone()).await {
                 if let Some(new_images) = douyin_images(&slides_item) {
                     let existing_missing = matched_item
@@ -1591,8 +1727,14 @@ async fn resolve_douyin_native(
                         .and_then(douyin_images)
                         .map(|imgs| douyin_images_missing_expected_video(imgs))
                         .unwrap_or(true);
+                    let existing_vid_count = matched_item
+                        .as_ref()
+                        .map(douyin_item_video_slide_count)
+                        .unwrap_or(0);
+                    let new_vid_count = douyin_item_video_slide_count(&slides_item);
                     let new_better = matched_item.as_ref().and_then(douyin_images).is_none()
-                        || (existing_missing && !douyin_images_missing_expected_video(new_images));
+                        || (existing_missing && !douyin_images_missing_expected_video(new_images))
+                        || new_vid_count > existing_vid_count;
                     if new_better {
                         let mut merged = slides_item;
                         if let (Some(prev), Some(obj)) = (matched_item.as_ref(), merged.as_object_mut()) {
@@ -1606,10 +1748,17 @@ async fn resolve_douyin_native(
                                     obj.insert("desc".to_string(), d.clone());
                                 }
                             }
+                            if !obj.contains_key("video") {
+                                if let Some(v) = prev.get("video") {
+                                    obj.insert("video".to_string(), v.clone());
+                                }
+                            }
                         }
                         share_url = probe_url;
                         matched_item = Some(merged);
-                        break;
+                        if new_vid_count > 0 {
+                            break;
+                        }
                     }
                 }
             }
@@ -2313,6 +2462,327 @@ async fn resolve_xiaohongshu_native(
     }
 }
 
+fn extract_xhs_image_url(img: &Value) -> Option<(String, String)> {
+    let mut candidates: Vec<String> = Vec::new();
+    for key in ["urlDefault", "url", "urlPre"] {
+        if let Some(u) = img.get(key).and_then(Value::as_str) {
+            let clean = u.replace("\\u002F", "/").replace("\\/", "/");
+            if clean.starts_with("http") {
+                candidates.push(clean);
+            }
+        }
+    }
+    if let Some(info_list) = img.get("infoList").and_then(Value::as_array) {
+        // 优先原图 WB_DFT，其次 WB_PRV
+        for scene in ["WB_DFT", "WB_PRV", ""] {
+            for info in info_list {
+                let s = info.get("imageScene").and_then(Value::as_str).unwrap_or("");
+                if !scene.is_empty() && s != scene {
+                    continue;
+                }
+                if let Some(u) = info.get("url").and_then(Value::as_str) {
+                    let clean = u.replace("\\u002F", "/").replace("\\/", "/");
+                    if clean.starts_with("http") {
+                        candidates.push(clean);
+                    }
+                }
+            }
+        }
+    }
+    if candidates.is_empty() {
+        if let Some(trace_id) = img
+            .get("traceId")
+            .or_else(|| img.get("fileId"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            candidates.push(format!(
+                "https://ci.xiaohongshu.com/{}?imageView2/2/w/0/format/jpg",
+                trace_id.trim_start_matches('/')
+            ));
+        }
+    }
+    let chosen = candidates
+        .into_iter()
+        .find(|u| Url::parse(u).is_ok_and(|p| matches!(p.scheme(), "https" | "http") && p.host_str().is_some()))?;
+    let lower = chosen.to_ascii_lowercase();
+    let ext = if lower.contains(".png") {
+        "png"
+    } else if lower.contains(".webp") {
+        "webp"
+    } else if lower.contains(".gif") {
+        "gif"
+    } else {
+        "jpg"
+    };
+    Some((chosen, ext.to_string()))
+}
+
+fn extract_xhs_stream_variants(
+    stream_root: &Value,
+    user_agent: &str,
+    ck: &Option<String>,
+) -> Vec<NativeStreamVariant> {
+    let mut out = Vec::new();
+    for (key, cname) in [("h264", "H.264"), ("h265", "H.265")] {
+        if let Some(arr) = stream_root.get(key).and_then(Value::as_array) {
+            for item in arr {
+                let Some(u) = item
+                    .get("masterUrl")
+                    .or_else(|| item.pointer("/backupUrls/0"))
+                    .and_then(Value::as_str)
+                    .filter(|s| s.starts_with("http"))
+                else {
+                    continue;
+                };
+                let w = item.get("width").and_then(json_as_u64_flexible).unwrap_or(720) as u32;
+                let h = item.get("height").and_then(json_as_u64_flexible).unwrap_or(1280) as u32;
+                let sz = item.get("size").and_then(json_as_u64_flexible).filter(|&n| n > 0);
+                let short_e = w.min(h).max(360);
+                let (bucket, b_label) = quality_bucket_and_label(short_e);
+                out.push(NativeStreamVariant {
+                    id: format!("{bucket}_{key}"),
+                    label: format!("{b_label} · 无水印 {cname}"),
+                    height: short_e,
+                    is_audio_only: false,
+                    ext: "mp4".to_string(),
+                    estimated_bytes: sz,
+                    source: NativeStreamSource::DirectHttp {
+                        url: u.replace("\\u002F", "/").replace("\\/", "/"),
+                        referer: "https://www.xiaohongshu.com/".to_string(),
+                        user_agent: user_agent.to_string(),
+                        cookie_header: ck.clone(),
+                    },
+                });
+            }
+        }
+    }
+    out.sort_by(|a, b| {
+        b.height
+            .cmp(&a.height)
+            .then_with(|| b.estimated_bytes.unwrap_or(0).cmp(&a.estimated_bytes.unwrap_or(0)))
+    });
+    out
+}
+
+pub(crate) fn build_xiaohongshu_media_from_note(
+    final_url: &str,
+    note: &Value,
+    fallback_title: &str,
+    fallback_thumb: &str,
+    user_agent: &str,
+    ck: Option<String>,
+    extra_captions: Vec<video_captions::CaptionTrack>,
+) -> Option<CachedNativeMedia> {
+    let title = note
+        .get("title")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| note.get("desc").and_then(Value::as_str).filter(|s| !s.trim().is_empty()))
+        .map(|s| s.trim().chars().take(80).collect::<String>())
+        .unwrap_or_else(|| fallback_title.to_string());
+    let uploader = note
+        .pointer("/user/nickname")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let duration_secs = note.pointer("/video/capa/duration").and_then(Value::as_f64);
+
+    let mut top_video_variants = note
+        .pointer("/video/media/stream")
+        .map(|s| extract_xhs_stream_variants(s, user_agent, &ck))
+        .unwrap_or_default();
+    if top_video_variants.is_empty() {
+        if let Some(vkey) = note
+            .pointer("/video/consumer/originVideoKey")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+        {
+            top_video_variants.push(NativeStreamVariant {
+                id: "original".to_string(),
+                label: "原画无水印 MP4".to_string(),
+                height: 1080,
+                is_audio_only: false,
+                ext: "mp4".to_string(),
+                estimated_bytes: None,
+                source: NativeStreamSource::DirectHttp {
+                    url: format!("https://sns-video-bd.xhscdn.com/{}", vkey.trim_start_matches('/')),
+                    referer: "https://www.xiaohongshu.com/".to_string(),
+                    user_agent: user_agent.to_string(),
+                    cookie_header: ck.clone(),
+                },
+            });
+        }
+    }
+
+    let image_list = note
+        .get("imageList")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let note_type = note
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let any_live_in_images = image_list.iter().any(|img| {
+        img.get("livePhoto").and_then(Value::as_bool).unwrap_or(false)
+            || img
+                .get("stream")
+                .is_some_and(|st| !extract_xhs_stream_variants(st, user_agent, &ck).is_empty())
+    });
+
+    // 纯视频笔记（仅有 0~1 张视频封面且无实况图）：保持清晰度多档位选择
+    let is_pure_video = !top_video_variants.is_empty()
+        && !any_live_in_images
+        && (note_type == "video" || image_list.len() <= 1);
+    if is_pure_video {
+        let thumb = image_list
+            .first()
+            .and_then(extract_xhs_image_url)
+            .map(|(u, _)| u)
+            .unwrap_or_else(|| fallback_thumb.to_string());
+        let mut tracks = video_captions::xiaohongshu_caption_tracks(note, final_url);
+        tracks.extend(extra_captions);
+        return Some(CachedNativeMedia {
+            clean_url: final_url.to_string(),
+            title,
+            uploader,
+            extractor: "XiaoHongShu".to_string(),
+            duration_secs,
+            thumbnail_url: thumb,
+            is_overseas: false,
+            variants: top_video_variants,
+            item_meta: HashMap::new(),
+            caption_source: Some(CaptionSource::Tracks(tracks)),
+            cached_at: Instant::now(),
+        });
+    }
+
+    // 图文 / 实况图 / 图片+视频混排笔记
+    if image_list.is_empty() {
+        return None;
+    }
+
+    let mut variants = Vec::new();
+    let mut item_meta = HashMap::new();
+    let mut primary_thumb = String::new();
+    let has_any_video = any_live_in_images || !top_video_variants.is_empty();
+
+    for (idx, img) in image_list.iter().enumerate() {
+        let n = idx + 1;
+        let img_opt = extract_xhs_image_url(img);
+        let live_vid = img
+            .get("stream")
+            .and_then(|st| extract_xhs_stream_variants(st, user_agent, &ck).into_iter().next());
+
+        if let Some((ref img_url, _)) = img_opt {
+            if primary_thumb.is_empty() {
+                primary_thumb = img_url.clone();
+            }
+        }
+        let is_live = live_vid.is_some();
+
+        if let Some(vid) = live_vid {
+            let id = format!("slide_video_{n}");
+            let (_, q_label) = quality_bucket_and_label(vid.height.max(360));
+            item_meta.insert(
+                id.clone(),
+                NativeMediaItemMeta {
+                    thumbnail: img_opt.as_ref().map(|(u, _)| u.clone()),
+                    duration_secs: None,
+                },
+            );
+            variants.push(NativeStreamVariant {
+                id,
+                label: format!("第 {n} 项 · 实况视频 · {q_label}"),
+                height: vid.height.max(720),
+                is_audio_only: false,
+                ext: "mp4".to_string(),
+                estimated_bytes: vid.estimated_bytes,
+                source: vid.source,
+            });
+        }
+
+        if let Some((img_url, ext)) = img_opt {
+            let id = format!("image_{n}");
+            let label = if is_live {
+                format!("第 {n} 项 · 实况照片")
+            } else if has_any_video {
+                format!("第 {n} 项 · 照片")
+            } else {
+                format!("第 {n} 张")
+            };
+            item_meta.insert(
+                id.clone(),
+                NativeMediaItemMeta {
+                    thumbnail: Some(img_url.clone()),
+                    duration_secs: None,
+                },
+            );
+            variants.push(NativeStreamVariant {
+                id,
+                label,
+                height: 0,
+                is_audio_only: false,
+                ext,
+                estimated_bytes: None,
+                source: NativeStreamSource::DirectHttp {
+                    url: img_url,
+                    referer: "https://www.xiaohongshu.com/".to_string(),
+                    user_agent: user_agent.to_string(),
+                    cookie_header: ck.clone(),
+                },
+            });
+        }
+    }
+
+    if let Some(top_vid) = top_video_variants.into_iter().next() {
+        let n = image_list.len() + 1;
+        let id = format!("slide_video_{n}");
+        let (_, q_label) = quality_bucket_and_label(top_vid.height.max(360));
+        item_meta.insert(
+            id.clone(),
+            NativeMediaItemMeta {
+                thumbnail: (!primary_thumb.is_empty()).then(|| primary_thumb.clone()),
+                duration_secs,
+            },
+        );
+        variants.push(NativeStreamVariant {
+            id,
+            label: format!("第 {n} 项 · 视频 · {q_label}"),
+            height: top_vid.height.max(720),
+            is_audio_only: false,
+            ext: "mp4".to_string(),
+            estimated_bytes: top_vid.estimated_bytes,
+            source: top_vid.source,
+        });
+    }
+
+    if variants.is_empty() {
+        return None;
+    }
+
+    Some(CachedNativeMedia {
+        clean_url: final_url.to_string(),
+        title,
+        uploader,
+        extractor: "XiaoHongShu".to_string(),
+        duration_secs: None,
+        thumbnail_url: if primary_thumb.is_empty() {
+            fallback_thumb.to_string()
+        } else {
+            primary_thumb
+        },
+        is_overseas: false,
+        variants,
+        item_meta,
+        caption_source: None,
+        cached_at: Instant::now(),
+    })
+}
+
 async fn resolve_xiaohongshu_page(
     clean_url: &str,
     paths: &AppPaths,
@@ -2344,17 +2814,14 @@ async fn resolve_xiaohongshu_page(
         .await
         .map_err(|e| format!("读取小红书页面失败: {e}"))?;
 
-    let mut title = extract_meta_content(&html, "og:title")
-        .unwrap_or_else(|| "小红书视频".to_string())
+    let title = extract_meta_content(&html, "og:title")
+        .unwrap_or_else(|| "小红书作品".to_string())
         .replace(" - 小红书", "")
         .trim()
         .to_string();
-    let mut uploader = String::new();
-    let mut thumbnail_url = extract_meta_content(&html, "og:image").unwrap_or_default();
-    let mut duration_secs: Option<f64> = None;
-    let mut variants = Vec::new();
+    let thumbnail_url = extract_meta_content(&html, "og:image").unwrap_or_default();
     let ck = cookie_header_from_jar(&jar, &final_url);
-    let mut caption_tracks = video_captions::webpage_caption_tracks(&html, &final_url);
+    let caption_tracks = video_captions::webpage_caption_tracks(&html, &final_url);
 
     if let Some(pos) = html.find("__INITIAL_STATE__") {
         if let Some(eq) = html[pos..].find('=').map(|o| pos + o + 1) {
@@ -2365,103 +2832,28 @@ async fn resolve_xiaohongshu_page(
                     .replace("[undefined", "[null")
                     .replace(",undefined", ",null");
                 if let Ok(root) = serde_json::from_str::<Value>(&sanitized) {
-                    let desktop_notes = root.pointer("/note/noteDetailMap").and_then(Value::as_object)
-                        .into_iter().flat_map(|notes| notes.values()).filter_map(|entry| entry.get("note"));
-                    let notes = root.pointer("/noteData/data/noteData").into_iter().chain(desktop_notes);
+                    let desktop_notes = root
+                        .pointer("/note/noteDetailMap")
+                        .and_then(Value::as_object)
+                        .into_iter()
+                        .flat_map(|notes| notes.values())
+                        .filter_map(|entry| entry.get("note"));
+                    let notes = root
+                        .pointer("/noteData/data/noteData")
+                        .into_iter()
+                        .chain(desktop_notes);
                     for note in notes {
-                            if let Some(t) = note
-                                .get("title")
-                                .and_then(|v| v.as_str())
-                                .filter(|s| !s.trim().is_empty())
-                                .or_else(|| {
-                                    note.get("desc")
-                                        .and_then(|v| v.as_str())
-                                        .filter(|s| !s.trim().is_empty())
-                                })
-                            {
-                                title = t.trim().chars().take(80).collect();
-                            }
-                            if let Some(u) = note.pointer("/user/nickname").and_then(|v| v.as_str()) {
-                                uploader = u.to_string();
-                            }
-                            if let Some(d) = note.pointer("/video/capa/duration").and_then(|v| v.as_f64()) {
-                                duration_secs = Some(d);
-                            }
-                            if let Some(img) = note
-                                .pointer("/imageList/0/urlDefault")
-                                .or_else(|| note.pointer("/imageList/0/url"))
-                                .and_then(|v| v.as_str())
-                            {
-                                thumbnail_url = img.replace("\\u002F", "/").replace("\\/", "/");
-                            }
-
-                            // 提取 h264 / h265 无水印高清流
-                            for (key, cname) in [("h264", "H.264"), ("h265", "H.265")] {
-                                if let Some(arr) = note
-                                    .pointer(&format!("/video/media/stream/{key}"))
-                                    .and_then(|v| v.as_array())
-                                {
-                                    for item in arr {
-                                        let Some(u) = item
-                                            .get("masterUrl")
-                                            .or_else(|| item.pointer("/backupUrls/0"))
-                                            .and_then(|v| v.as_str())
-                                            .filter(|s| s.starts_with("http"))
-                                        else {
-                                            continue;
-                                        };
-                                        let w = item.get("width").and_then(|v| v.as_u64()).unwrap_or(720) as u32;
-                                        let h = item.get("height").and_then(|v| v.as_u64()).unwrap_or(1280) as u32;
-                                        let sz = item.get("size").and_then(|v| v.as_u64()).filter(|&n| n > 0);
-                                        let short_e = w.min(h).max(360);
-                                        let (bucket, b_label) = quality_bucket_and_label(short_e);
-                                        variants.push(NativeStreamVariant {
-                                            id: format!("{bucket}_{key}"),
-                                            label: format!("{b_label} · 无水印 {cname}"),
-                                            height: short_e,
-                                            is_audio_only: false,
-                                            ext: "mp4".to_string(),
-                                            estimated_bytes: sz,
-                                            source: NativeStreamSource::DirectHttp {
-                                                url: u.replace("\\u002F", "/").replace("\\/", "/"),
-                                                referer: "https://www.xiaohongshu.com/".to_string(),
-                                                    user_agent: user_agent.to_string(),
-                                                cookie_header: ck.clone(),
-                                            },
-                                        });
-                                    }
-                                }
-                            }
-
-                            // 备用：originVideoKey 直接拼接官方无水印 CDN
-                            if variants.is_empty() {
-                                if let Some(vkey) = note
-                                    .pointer("/video/consumer/originVideoKey")
-                                    .and_then(|v| v.as_str())
-                                    .filter(|s| !s.trim().is_empty())
-                                {
-                                    variants.push(NativeStreamVariant {
-                                        id: "original".to_string(),
-                                        label: "原画无水印 MP4".to_string(),
-                                        height: 1080,
-                                        is_audio_only: false,
-                                        ext: "mp4".to_string(),
-                                        estimated_bytes: None,
-                                        source: NativeStreamSource::DirectHttp {
-                                            url: format!("https://sns-video-bd.xhscdn.com/{}", vkey.trim_start_matches('/')),
-                                            referer: "https://www.xiaohongshu.com/".to_string(),
-                                            user_agent: user_agent.to_string(),
-                                            cookie_header: ck.clone(),
-                                        },
-                                    });
-                                }
-                            }
-                            if !variants.is_empty() {
-                                let mut tracks = video_captions::xiaohongshu_caption_tracks(note, &final_url);
-                                tracks.append(&mut caption_tracks);
-                                caption_tracks = tracks;
-                                break;
-                            }
+                        if let Some(media) = build_xiaohongshu_media_from_note(
+                            &final_url,
+                            note,
+                            &title,
+                            &thumbnail_url,
+                            user_agent,
+                            ck.clone(),
+                            caption_tracks.clone(),
+                        ) {
+                            return Ok(media);
+                        }
                     }
                 }
             }
@@ -2469,11 +2861,18 @@ async fn resolve_xiaohongshu_page(
     }
 
     // 兜底：og:video meta 标签或页面内联 xhscdn mp4
-    if variants.is_empty() {
-        if let Some(og_vid) = extract_meta_content(&html, "og:video")
-            .filter(|s| s.starts_with("http"))
-        {
-            variants.push(NativeStreamVariant {
+    if let Some(og_vid) = extract_meta_content(&html, "og:video")
+        .filter(|s| s.starts_with("http"))
+    {
+        return Ok(CachedNativeMedia {
+            clean_url: final_url,
+            title,
+            uploader: String::new(),
+            extractor: "XiaoHongShu".to_string(),
+            duration_secs: None,
+            thumbnail_url,
+            is_overseas: false,
+            variants: vec![NativeStreamVariant {
                 id: "best".to_string(),
                 label: "高清无水印 MP4".to_string(),
                 height: 1080,
@@ -2486,28 +2885,14 @@ async fn resolve_xiaohongshu_page(
                     user_agent: user_agent.to_string(),
                     cookie_header: ck,
                 },
-            });
-        }
+            }],
+            item_meta: HashMap::new(),
+            caption_source: Some(CaptionSource::Tracks(caption_tracks)),
+            cached_at: Instant::now(),
+        });
     }
 
-    if variants.is_empty() {
-        return Err("未能提取到小红书视频流（可能是图文笔记或需要登录查看）".to_string());
-    }
-    variants.sort_by(|a, b| b.height.cmp(&a.height));
-
-    Ok(CachedNativeMedia {
-        clean_url: final_url,
-        title,
-        uploader,
-        extractor: "XiaoHongShu".to_string(),
-        duration_secs,
-        thumbnail_url,
-        is_overseas: false,
-        variants,
-        item_meta: HashMap::new(),
-        caption_source: Some(CaptionSource::Tracks(caption_tracks)),
-        cached_at: Instant::now(),
-    })
+    Err("未能提取到小红书图片或视频内容（可能需要登录查看或链接已失效）".to_string())
 }
 
 // ============================================================================
@@ -6525,6 +6910,20 @@ impl NativeMediaIngestRunner {
             if let Some((stem, _)) = self.file_name.rsplit_once('.') {
                 upload_name = format!("{stem}.{ext}");
             }
+        } else if self.spec == VideoIngestSpec::HdVideoMp4 && dl_bytes < 8192 {
+            use tokio::io::AsyncReadExt;
+            if let Ok(mut file) = tokio::fs::File::open(&local_file).await {
+                let mut peek = vec![0u8; (dl_bytes as usize).min(64)];
+                if file.read_exact(&mut peek).await.is_ok() {
+                    let trimmed = String::from_utf8_lossy(&peek).trim_start().to_ascii_lowercase();
+                    if trimmed.starts_with("<!doctype")
+                        || trimmed.starts_with("<html")
+                        || trimmed.starts_with('{')
+                    {
+                        return Err("视频源返回了无效网页内容而非视频流，请重新解析后重试".to_string());
+                    }
+                }
+            }
         }
         let uploaded = engine
             .stream_local_file_to_cloud_verified(
@@ -6933,7 +7332,8 @@ pub(crate) async fn download_url_multi_range_resumable(
         None,
     )?;
 
-    // 发送轻量 `GET Range: bytes=0-0` 探测：兼容拒绝 HEAD 的签名 CDN，同时零浪费回退非 Range 流
+    // 发送轻量 `GET Range: bytes=0-0` 探测：兼容拒绝 HEAD 的签名 CDN；
+    // 若图片/签名 CDN 拒绝 Range 探测（如 416/400/403/405/501），自动降级为无 Range 头的标准全量 GET。
     let mut probe_req = client
         .get(url)
         .header(reqwest::header::RANGE, "bytes=0-0");
@@ -6944,15 +7344,41 @@ pub(crate) async fn download_url_multi_range_resumable(
         probe_req = probe_req.header(reqwest::header::COOKIE, ck);
     }
 
-    let probe_resp = probe_req
+    let mut probe_resp = probe_req
         .send()
         .await
         .map_err(|e| format!("连接视频媒体流失败: {e}"))?;
+
+    if !probe_resp.status().is_success() {
+        let probe_status = probe_resp.status();
+        let should_retry_plain_get = matches!(
+            probe_status,
+            reqwest::StatusCode::RANGE_NOT_SATISFIABLE
+                | reqwest::StatusCode::BAD_REQUEST
+                | reqwest::StatusCode::FORBIDDEN
+                | reqwest::StatusCode::METHOD_NOT_ALLOWED
+                | reqwest::StatusCode::NOT_IMPLEMENTED
+        );
+        if should_retry_plain_get {
+            let mut plain_req = client.get(url);
+            if let Some(r) = referer.filter(|s| !s.trim().is_empty()) {
+                plain_req = plain_req.header(reqwest::header::REFERER, r);
+            }
+            if let Some(ck) = cookie_header.filter(|s| !s.trim().is_empty()) {
+                plain_req = plain_req.header(reqwest::header::COOKIE, ck);
+            }
+            probe_resp = plain_req
+                .send()
+                .await
+                .map_err(|e| format!("连接视频媒体流失败: {e}"))?;
+        }
+    }
 
     let status = probe_resp.status();
     if !status.is_success() {
         return Err(format!("视频媒体源返回 HTTP {status}"));
     }
+    let resolved_url = probe_resp.url().to_string();
 
     let range_total = if status == reqwest::StatusCode::PARTIAL_CONTENT {
         probe_resp
@@ -6967,8 +7393,12 @@ pub(crate) async fn download_url_multi_range_resumable(
     const RANGE_CHUNK_BYTES: u64 = RANGE_DOWNLOAD_CHUNK_BYTES; // 4 MB 并发切片
     const RANGE_CONCURRENCY: usize = RANGE_DOWNLOAD_CONCURRENCY; // 12 路独立 HTTP/1.1 并发连接
 
+    let mut probe_resp_opt = Some(probe_resp);
+    let mut range_fallback_needed = false;
     if let Some(total_size) = range_total.filter(|&sz| sz > RANGE_CHUNK_BYTES) {
-        let _ = probe_resp.bytes().await;
+        if let Some(resp) = probe_resp_opt.take() {
+            let _ = resp.bytes().await;
+        }
         let num_chunks = total_size.div_ceil(RANGE_CHUNK_BYTES) as usize;
 
         let mut done_chunks: HashSet<usize> = HashSet::new();
@@ -7052,13 +7482,14 @@ pub(crate) async fn download_url_multi_range_resumable(
                     start,
                     end,
                     client.clone(),
-                    url.to_string(),
+                    resolved_url.clone(),
                     referer.map(|s| s.to_string()),
                     cookie_header.map(|s| s.to_string()),
                 ));
             }
         }
 
+        let mut range_failed = false;
         while let Some(res) = in_flight.next().await {
             if let Err(ctrl_err) = engine.check_external_ctrl(task_id, ctrl_rx).await {
                 let _ = file.flush().await;
@@ -7072,7 +7503,10 @@ pub(crate) async fn download_url_multi_range_resumable(
                 return Err(ctrl_err);
             }
 
-            let (idx, start, data) = res?;
+            let Ok((idx, start, data)) = res else {
+                range_failed = true;
+                break;
+            };
             file.seek(SeekFrom::Start(start))
                 .await
                 .map_err(|e| format!("定位切片写入偏移失败: {e}"))?;
@@ -7102,7 +7536,7 @@ pub(crate) async fn download_url_multi_range_resumable(
                     ns,
                     ne,
                     client.clone(),
-                    url.to_string(),
+                    resolved_url.clone(),
                     referer.map(|s| s.to_string()),
                     cookie_header.map(|s| s.to_string()),
                 ));
@@ -7124,17 +7558,27 @@ pub(crate) async fn download_url_multi_range_resumable(
                 .await;
         }
 
-        file.flush().await.ok();
+        if !range_failed {
+            file.flush().await.ok();
+            drop(file);
+            let _ = tokio::fs::write(&done_marker, b"ok").await;
+            let _ = tokio::fs::remove_file(&state_path).await;
+            return Ok((out_path, total_size));
+        }
+
         drop(file);
-        let _ = tokio::fs::write(&done_marker, b"ok").await;
         let _ = tokio::fs::remove_file(&state_path).await;
-        return Ok((out_path, total_size));
+        let _ = tokio::fs::remove_file(&out_path).await;
+        range_fallback_needed = true;
     }
 
-    // 小文件（<=2MB）或不支持 HTTP 206 Range 的流：若刚才探测返回的是 206 1字节，则重新发起全量 GET；若已是 200 OK 全量流则零浪费直接读取
-    let full_resp = if status == reqwest::StatusCode::PARTIAL_CONTENT {
-        let _ = probe_resp.bytes().await;
-        let mut req = client.get(url);
+    // 小文件（<=4MB）、不支持 HTTP 206 Range 或并发分块回退流：重新发起单连接全量 GET（优先原始 url 兼容短签 CDN）
+    let full_resp = if range_fallback_needed || status == reqwest::StatusCode::PARTIAL_CONTENT {
+        if let Some(resp) = probe_resp_opt.take() {
+            let _ = resp.bytes().await;
+        }
+        let target_full_url = if range_fallback_needed { url } else { resolved_url.as_str() };
+        let mut req = client.get(target_full_url);
         if let Some(r) = referer.filter(|s| !s.trim().is_empty()) {
             req = req.header(reqwest::header::REFERER, r);
         }
@@ -7150,7 +7594,7 @@ pub(crate) async fn download_url_multi_range_resumable(
         }
         r
     } else {
-        probe_resp
+        probe_resp_opt.expect("probe_resp must remain available on 200 OK stream")
     };
 
     let known_len = full_resp.content_length();
@@ -7850,6 +8294,212 @@ mod tests {
                 raw_req.starts_with("GET /chunk.ts HTTP/1.1"),
                 "必须强制使用 HTTP/1.1 协议发送媒体分片请求，实际: {raw_req}"
             );
+        });
+    }
+
+    #[test]
+    fn test_pc_bug_033_douyin_multimodal_variants_and_xiaohongshu_mixed() {
+        // 1. 抖音：支持 bitRateList[].playAddr[].src、字符串 clipType="5"、clip_type=4、heic降权优先jpg与扩展名魔数
+        let camel_item = json!({
+            "aweme_id": "7511111111111111111",
+            "aweme_type": 68,
+            "desc": "实况与混排视频测试",
+            "author": { "nickname": "作者A" },
+            "images": [
+                {
+                    "clipType": "1",
+                    "url_list": ["https://p3-sign.douyinpic.com/a.heic", "https://p3-sign.douyinpic.com/a.jpg"]
+                },
+                {
+                    "clipType": "5",
+                    "url_list": ["https://p3-sign.douyinpic.com/live2.webp"],
+                    "video": {
+                        "width": 1080,
+                        "height": 1920,
+                        "duration": 2200,
+                        "bitRateList": [
+                            { "playAddr": [{ "src": "https://v26-web.douyinvod.com/live2.mp4" }] }
+                        ]
+                    }
+                },
+                {
+                    "clip_type": 4,
+                    "url_list": ["https://p3-sign.douyinpic.com/v3_cover.jpg"],
+                    "video": {
+                        "width": 1080,
+                        "height": 1920,
+                        "duration": 9500,
+                        "play_addr": { "url_list": ["https://v26-web.douyinvod.com/v3.mp4"] }
+                    }
+                }
+            ]
+        });
+        let m1 = build_douyin_multimodal_media_from_item("7511111111111111111", &camel_item, None)
+            .expect("should parse bitRateList + clipType 5 + clip_type 4");
+        let ids1: Vec<&str> = m1.variants.iter().map(|v| v.id.as_str()).collect();
+        assert_eq!(ids1, vec!["image_1", "slide_video_2", "image_2", "slide_video_3"]);
+        // 第一张图应优先选择通用 jpg 而非排首位的 heic
+        assert!(matches!(
+            &m1.variants[0].source,
+            NativeStreamSource::DirectHttp { url, .. } if url.ends_with("/a.jpg")
+        ));
+        assert!(matches!(
+            &m1.variants[1].source,
+            NativeStreamSource::DirectHttp { url, .. } if url.ends_with("/live2.mp4")
+        ));
+        assert_eq!(image_extension(b"\x00\x00\x00\x18ftyphevc"), Some("heic"));
+        assert_eq!(image_extension(b"\x00\x00\x00\x18ftypmsf1"), Some("heif"));
+
+        // 2. 抖音：aweme_type=68 携带静态图片 + 顶层真实独立视频（非 mp3 BGM）
+        let top_vid_mixed = json!({
+            "aweme_id": "7522222222222222222",
+            "aweme_type": 68,
+            "desc": "照片加顶层视频",
+            "images": [
+                { "url_list": ["https://p3-sign.douyinpic.com/only_photo.jpg"] }
+            ],
+            "video": {
+                "width": 1080,
+                "height": 1920,
+                "duration": 15000,
+                "play_addr": { "url_list": ["https://v26-web.douyinvod.com/top_clip.mp4"] }
+            }
+        });
+        let m2 = build_douyin_multimodal_media_from_item("7522222222222222222", &top_vid_mixed, None)
+            .expect("should expose top-level real video alongside images");
+        let ids2: Vec<&str> = m2.variants.iter().map(|v| v.id.as_str()).collect();
+        assert_eq!(ids2, vec!["image_1", "slide_video_2"]);
+
+        // 3. 抖音：纯图集 aweme_type=68 的顶层 video.play_addr 为 mp3 背景乐时，不得误产视频项
+        let pure_photos_with_bgm = json!({
+            "aweme_id": "7533333333333333333",
+            "aweme_type": 68,
+            "images": [
+                { "url_list": ["https://p3-sign.douyinpic.com/p1.jpg"] }
+            ],
+            "video": {
+                "width": 720,
+                "height": 1280,
+                "duration": 15000,
+                "play_addr": { "url_list": ["https://sf16.douyincdn.com/bgm.mp3"] }
+            }
+        });
+        let m3 = build_douyin_multimodal_media_from_item("7533333333333333333", &pure_photos_with_bgm, None)
+            .expect("pure photo with mp3 bgm");
+        assert_eq!(
+            m3.variants.iter().filter(|v| !v.is_audio_only).map(|v| v.id.as_str()).collect::<Vec<_>>(),
+            vec!["image_1"]
+        );
+
+        // 4. 小红书：图片 + 实况图 + 顶层视频混排
+        let xhs_mixed_note = json!({
+            "title": "小红书混排笔记",
+            "type": "normal",
+            "user": { "nickname": "小红书作者" },
+            "imageList": [
+                { "urlDefault": "https://sns-webpic-qc.xhscdn.com/photo1.jpg", "livePhoto": false },
+                {
+                    "urlDefault": "https://sns-webpic-qc.xhscdn.com/live2.jpg",
+                    "livePhoto": true,
+                    "stream": {
+                        "h264": [{ "masterUrl": "https://sns-video-bd.xhscdn.com/live2.mp4", "width": 1080, "height": 1440 }]
+                    }
+                }
+            ]
+        });
+        let xhs = build_xiaohongshu_media_from_note(
+            "https://www.xiaohongshu.com/explore/abc",
+            &xhs_mixed_note,
+            "fallback",
+            "",
+            MOBILE_ANDROID_UA,
+            None,
+            Vec::new(),
+        )
+        .expect("xhs mixed note should parse");
+        let xhs_ids: Vec<&str> = xhs.variants.iter().map(|v| v.id.as_str()).collect();
+        assert_eq!(xhs_ids, vec!["image_1", "slide_video_2", "image_2"]);
+        assert_eq!(
+            select_variant_for_spec(&xhs, VideoIngestSpec::Image, "image_1").unwrap().id,
+            "image_1"
+        );
+        assert_eq!(
+            select_variant_for_spec(&xhs, VideoIngestSpec::HdVideoMp4, "slide_video_2").unwrap().id,
+            "slide_video_2"
+        );
+    }
+
+    #[test]
+    fn test_pc_bug_033_range_probe_416_fallback_to_plain_get() {
+        let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+        rt.block_on(async {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind loopback");
+            let addr = listener.local_addr().expect("local addr");
+            let jpeg_payload: Vec<u8> = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F', 0x00, 0x01, 0xFF, 0xD9];
+            let payload_for_srv = jpeg_payload.clone();
+
+            let server = tokio::spawn(async move {
+                let mut req_log: Vec<String> = Vec::new();
+                for _ in 0..2 {
+                    let (mut sock, _) = listener.accept().await.expect("accept");
+                    let mut buf = [0u8; 2048];
+                    let n = sock.read(&mut buf).await.expect("read req");
+                    let raw = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let has_range = raw.to_ascii_lowercase().contains("\r\nrange:");
+                    req_log.push(if has_range { "RANGE".into() } else { "PLAIN".into() });
+                    if has_range {
+                        let resp = "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        sock.write_all(resp.as_bytes()).await.expect("write 416");
+                    } else {
+                        let head = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            payload_for_srv.len()
+                        );
+                        sock.write_all(head.as_bytes()).await.expect("write 200 head");
+                        sock.write_all(&payload_for_srv).await.expect("write 200 body");
+                    }
+                }
+                req_log
+            });
+
+            let tmp = std::env::temp_dir().join(format!("pc_bug_033_dl_{}", rand::random::<u32>()));
+            let _ = std::fs::create_dir_all(&tmp);
+            let paths = AppPaths::with_android_app_dir(Some(tmp.clone()));
+            let cfg = crate::config::CloudGlassConfig {
+                proxy_mode: crate::config::ProxyMode::Direct,
+                ..Default::default()
+            };
+            let resolved = crate::proxy::resolve_effective_proxy(&cfg);
+            let ol_mgr = Arc::new(tokio::sync::Mutex::new(
+                crate::openlist::OpenListManager::new(paths, cfg, resolved.clone()),
+            ));
+            let engine = Arc::new(crate::transfer::TransferEngine::new(ol_mgr, 2));
+            let (_tx, mut ctrl_rx) = watch::channel(ControlSignal::Running);
+            let url = format!("http://{addr}/photo.jpg");
+
+            let (file_path, bytes) = download_url_multi_range_resumable(
+                &engine,
+                "pc033_t1",
+                &resolved,
+                &url,
+                Some("https://www.douyin.com/"),
+                IOS_SAFARI_UA,
+                None,
+                &tmp,
+                "photo.jpg",
+                &mut ctrl_rx,
+            )
+            .await
+            .expect("should fallback from 416 Range probe to plain GET");
+
+            let reqs = server.await.expect("server join");
+            assert_eq!(reqs, vec!["RANGE".to_string(), "PLAIN".to_string()]);
+            assert_eq!(bytes as usize, jpeg_payload.len());
+            assert_eq!(std::fs::read(&file_path).unwrap(), jpeg_payload);
+            let _ = std::fs::remove_dir_all(&tmp);
         });
     }
 }

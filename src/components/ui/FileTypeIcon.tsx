@@ -8,7 +8,7 @@ import quarkIconUrl from "../../assets/icons/quark.png";
 import { isCoreDriveBrand, type CloudDriveKind, type CoreDriveBrand, type FsEntry } from "../../types/cloud";
 
 /**
- * CloudGlass 软件实体图标（直接复用应用图标，圆润微晶边框衬托）
+ * Pure Cloud 软件实体图标（直接复用应用图标，圆润微晶边框衬托）
  */
 export function CloudGlassLogo({ size = 32 }: { size?: number }) {
   const radius = Math.max(8, Math.round(size * 0.28));

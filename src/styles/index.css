@@ -2,6 +2,10 @@
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
 :root {
+  --cg-safe-top: env(safe-area-inset-top, 0px);
+  --cg-safe-right: env(safe-area-inset-right, 0px);
+  --cg-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --cg-safe-left: env(safe-area-inset-left, 0px);
   --cg-canvas-top: #E2E4E7;
   --cg-canvas: #EBECEE;
   --cg-canvas-deep: #E2E4E7;
@@ -243,6 +247,52 @@
 
 .cg-canvas-bg {
   background: var(--cg-canvas-gradient);
+}
+
+/* Android Edge-to-Edge 安全区容器：背景极光 (fixed inset-0) 仍 100% 铺满状态栏与底部导航条，
+   前景内容严格避让系统栏与挖孔屏，彻底消除顶部/底部色差断层且零遮挡 */
+.cg-safe-shell {
+  padding-top: var(--cg-safe-top, 0px);
+  padding-right: var(--cg-safe-right, 0px);
+  padding-bottom: var(--cg-safe-bottom, 0px);
+  padding-left: var(--cg-safe-left, 0px);
+}
+
+@media (min-width: 1024px) {
+  .cg-safe-shell {
+    padding-top: max(0.625rem, var(--cg-safe-top, 0px));
+    padding-right: max(0.625rem, var(--cg-safe-right, 0px));
+    padding-bottom: max(0.625rem, var(--cg-safe-bottom, 0px));
+    padding-left: var(--cg-safe-left, 0px);
+  }
+  .cg-safe-shell.cg-safe-shell-collapsed {
+    padding-left: max(0.625rem, var(--cg-safe-left, 0px));
+  }
+}
+
+.cg-safe-modal-frame {
+  padding-top: var(--cg-safe-top, 0px);
+  padding-right: var(--cg-safe-right, 0px);
+  padding-left: var(--cg-safe-left, 0px);
+}
+
+@media (min-width: 640px) {
+  .cg-safe-modal-frame {
+    padding-top: max(1rem, var(--cg-safe-top, 0px));
+    padding-right: max(1rem, var(--cg-safe-right, 0px));
+    padding-bottom: max(1rem, var(--cg-safe-bottom, 0px));
+    padding-left: max(1rem, var(--cg-safe-left, 0px));
+  }
+}
+
+.cg-safe-sheet-bottom {
+  padding-bottom: calc(0.75rem + var(--cg-safe-bottom, 0px));
+}
+
+@media (min-width: 640px) {
+  .cg-safe-sheet-bottom {
+    padding-bottom: 0.75rem;
+  }
 }
 
 /* 主题切换瞬态：冻结全树颜色/背景/边框/多层阴影过渡，彻底根除切深色时上百节点同步重绘风暴，
@@ -1193,7 +1243,7 @@
 }
 .pc-choice::backdrop { background: rgb(19 22 54 / .28); }
 @media (max-width: 639px) {
-  .pc-choice { margin-bottom: max(12px,env(safe-area-inset-bottom)); }
+  .pc-choice { margin-bottom: max(12px, var(--cg-safe-bottom, env(safe-area-inset-bottom, 0px))); }
   .pc-shelf-tools > div:first-child { flex:1; max-width: 280px; }
   .pc-shelf-tools > div:first-child button { min-width:0; flex:1; padding-inline:0; white-space:nowrap; }
   .pc-shelf-tools > div:last-child button { justify-content:center; padding:0 9px; height:35px; min-width:35px; gap:4px; }

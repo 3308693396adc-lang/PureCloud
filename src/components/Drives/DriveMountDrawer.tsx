@@ -3750,7 +3750,7 @@ export const DriveMountDrawer = memo(function DriveMountDrawer({
             animate={{ x: 0 }}
             exit={{ x: "100%" }}
             transition={SPRING_DRAWER}
-            className="liquid-glass-elevated cg-gpu-layer cg-text fixed inset-x-2.5 top-2.5 bottom-2.5 z-50 flex flex-col overflow-hidden rounded-[26px] sm:inset-x-auto sm:top-3 sm:right-3 sm:bottom-3 sm:w-[460px]"
+            className="liquid-glass-elevated cg-gpu-layer cg-text fixed inset-x-2.5 top-[calc(0.625rem+var(--cg-safe-top,0px))] bottom-[calc(0.625rem+var(--cg-safe-bottom,0px))] z-50 flex flex-col overflow-hidden rounded-[26px] sm:inset-x-auto sm:top-3 sm:right-3 sm:bottom-3 sm:w-[460px]"
           >
             <div
               aria-hidden="true"

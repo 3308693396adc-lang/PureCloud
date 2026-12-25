@@ -2816,8 +2816,8 @@ export default function App() {
             : `${desktopSidebarWidth}px`,
         } as React.CSSProperties
       }
-      className={`cg-canvas-bg cg-text relative flex h-full w-full overflow-hidden lg:py-2.5 lg:pr-2.5 lg:transition-[padding] lg:duration-[280ms] lg:ease-[cubic-bezier(0.22,1.04,0.36,1)] ${
-        desktopSidebarCollapsed ? "lg:pl-2.5" : ""
+      className={`cg-canvas-bg cg-text cg-safe-shell relative flex h-full w-full overflow-hidden lg:transition-[padding] lg:duration-[280ms] lg:ease-[cubic-bezier(0.22,1.04,0.36,1)] ${
+        desktopSidebarCollapsed ? "cg-safe-shell-collapsed" : ""
       }`}
     >
       <AmbientBackground />
@@ -2941,7 +2941,7 @@ export default function App() {
                     ? "transform 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease"
                     : "none",
               }}
-              className="liquid-glass-elevated cg-gpu-layer pointer-events-none fixed top-16 left-1/2 z-30 flex items-center gap-2 rounded-full px-3.5 py-1.5 text-[11.5px] font-semibold"
+              className="liquid-glass-elevated cg-gpu-layer pointer-events-none fixed top-[calc(4rem+var(--cg-safe-top,0px))] left-1/2 z-30 flex items-center gap-2 rounded-full px-3.5 py-1.5 text-[11.5px] font-semibold"
             >
               <RefreshCw
                 style={{

@@ -19,7 +19,7 @@ import kotlin.math.sqrt
 import kotlin.math.tanh
 
 /**
- * CloudGlass 影院级多段声学 DSP 音频处理器（Media3 AudioProcessor）：
+ * Pure Cloud 影院级多段声学 DSP 音频处理器（Media3 AudioProcessor）：
  * - 100% 全机型硬解/软解通吃（AAC / AC-3 / E-AC-3 / DTS / FLAC / Opus / PCM 均实时过镜，零系统 AudioEffect 权限依赖）；
  * - 与 Windows 端 Web Audio API 的 7 大影院音效（清晰人声 / 立体环绕 / 超重低音 / 轻柔护耳 / 超强质感 / 沉浸现场 / 标准音效）
  *   及 100%~200% 防破音响度增益 100% 数学同源；

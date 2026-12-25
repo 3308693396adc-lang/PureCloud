@@ -74,7 +74,7 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * CloudGlass 影院级 Android 原生全能播放器（Media3 ExoPlayer + FFmpeg 全音频 + OpenGL ES 实时画质增强/8 大滤镜 + 7 大真实声学 DSP）：
+ * Pure Cloud 影院级 Android 原生全能播放器（Media3 ExoPlayer + FFmpeg 全音频 + OpenGL ES 实时画质增强/8 大滤镜 + 7 大真实声学 DSP）：
  * - 120Hz 高刷解锁与丝滑立方贝塞尔 GPU 属性动效，彻底告别粗糙系统控件与模糊转场；
  * - 自研 OpenGL ES 2.0 硬件零拷贝画布：AMD FidelityFX CAS 对比度自适应超清锐化 + 动态 HDR 去雾 + 8 大实时电影滤镜 + 按住对比原画；
  * - 自研 Media3 浮点 DSP 音效管线：完整同步 7 大影院音效 + 100%~200% 防破音响度增益，硬解/软解全音轨生效；
@@ -463,7 +463,7 @@ class NativeVideoPlayerOverlay(
       }
       true
     } catch (e: Throwable) {
-      Log.e("CloudGlassPlayer", "启动影院级原生播放器失败: ${e.message}", e)
+      Log.e("PureCloudPlayer", "启动影院级原生播放器失败: ${e.message}", e)
       false
     }
   }
@@ -744,7 +744,7 @@ class NativeVideoPlayerOverlay(
       .setAllowCrossProtocolRedirects(true)
       .setConnectTimeoutMs(10_000)
       .setReadTimeoutMs(25_000)
-      .setUserAgent("CloudGlass-Android/Media3")
+      .setUserAgent("PureCloud-Android/Media3")
 
     // 挂载自研 7 大声学 DSP 音频处理器 + Jellyfin FFmpeg 全音频软解扩展
     val renderersFactory = object : DefaultRenderersFactory(activity) {
@@ -838,7 +838,7 @@ class NativeVideoPlayerOverlay(
       override fun onPlayerError(error: PlaybackException) {
         val httpCode = extractHttpResponseCode(error)
         Log.w(
-          "CloudGlassPlayer",
+          "PureCloudPlayer",
           "ExoPlayer 播放异常 (srcIndex=$activeSourceIndex, http=$httpCode): ${error.errorCodeName} ${error.message}"
         )
         failedSourceIndices.add(activeSourceIndex)

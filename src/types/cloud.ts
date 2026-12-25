@@ -195,6 +195,7 @@ declare global {
       setThemeColor?: (hex: string) => boolean;
       syncThemePalette?: (mode: string, top: string, bottom: string, accent: string) => boolean;
       syncThemeMode?: (mode: string) => boolean;
+      getSafeAreaInsetsJson?: () => string;
       notifyFirstPaintReady?: () => boolean;
       reassertMaxRefreshRate?: () => number;
       openVideoAuthLogin?: (url: string, siteKey: string, siteTitle: string) => boolean;

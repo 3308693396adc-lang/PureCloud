@@ -57,7 +57,7 @@ def check(name, data, private=(), *, public_repo=None, source_file=False):
     # Keep explicit identity checks independent of the email exceptions.
     # Only the approved, literal update target may share an identifier with a private rule.
     scoped = data
-    if public_repo and name in {"PureCloud.exe", "lib/arm64-v8a/libcloudglass_lib.so"}:
+    if public_repo and name in {"PureCloud.exe", "lib/arm64-v8a/libpurecloud_lib.so"}:
         from release import repository
         if repository(public_repo) != public_repo:
             raise ValueError("noncanonical update target")
@@ -138,7 +138,7 @@ def package(path, private, *, public_repo=None):
         if path.suffix == ".zip":
             if names != {"purecloud.exe", "openlist.exe"}:
                 raise ValueError("unexpected Windows archive entries")
-        elif not {"androidmanifest.xml", "classes.dex", "lib/arm64-v8a/libcloudglass_lib.so",
+        elif not {"androidmanifest.xml", "classes.dex", "lib/arm64-v8a/libpurecloud_lib.so",
                   "lib/arm64-v8a/libopenlist.so", "lib/arm64-v8a/libtsbridge.so"} <= names:
             raise ValueError("incomplete APK")
         for i, entry in enumerate(entries, 1):

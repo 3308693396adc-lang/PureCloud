@@ -29,8 +29,9 @@ use tokio::sync::watch;
 
 const VAULT_PREFIX_V1: &str = "CGVAULT1.";
 const VAULT_PREFIX_V2: &str = "CGV2.";
-const GDRIVE_BACKUP_DIR: &str = "/gdrive/CloudGlassBackup";
-const GDRIVE_BACKUP_FILE: &str = "cloudglass_drives.cgvault";
+const GDRIVE_BACKUP_DIR: &str = "/gdrive/PureCloudBackup";
+const GDRIVE_BACKUP_FILE: &str = "purecloud_drives.cgvault";
+const LEGACY_GDRIVE_BACKUP_FILE: &str = "cloudglass_drives.cgvault";
 pub const DEFAULT_SYNC_DISCOVERY_PORT: u16 = 45244;
 mod lan_pairing;
 
@@ -517,7 +518,7 @@ impl SyncCoordinator {
         let lan_url = format!("http://{lan_ip}:{port}{req_path}");
         let alt_csv = lan_candidates.join(",");
         let qr_text = format!(
-            "cloudglass://sync?u={}&a={}&k={}",
+            "purecloud://sync?u={}&a={}&k={}",
             url_encode(&lan_url),
             url_encode(&alt_csv),
             key_b64
@@ -937,6 +938,7 @@ pub async fn apply_vault_to_openlist_adaptive(
 pub fn parse_short_sync_input(raw: &str) -> Option<(String, Option<String>)> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
+        || trimmed.starts_with("purecloud://")
         || trimmed.starts_with("cloudglass://")
         || trimmed.contains("#k=")
         || trimmed.starts_with(VAULT_PREFIX_V1)
@@ -998,9 +1000,11 @@ async fn resolve_vault_from_sync_input(
         return lan_pairing::pull(&digits, effective_host, discovery_port, sender_on_this_device).await;
     }
 
-    // 2. 二维码 / 局域网多候选地址直连（cloudglass://sync?u=...&a=...&k=...）
-    if trimmed.starts_with("cloudglass://sync?") {
-        let query = &trimmed["cloudglass://sync?".len()..];
+    // 2. 二维码 / 局域网多候选地址直连（purecloud://sync?u=...&a=...&k=...，并兼容旧 cloudglass://sync?）
+    if let Some(query) = trimmed
+        .strip_prefix("purecloud://sync?")
+        .or_else(|| trimmed.strip_prefix("cloudglass://sync?"))
+    {
         let mut target_url = String::new();
         let mut alt_ips_csv = String::new();
         let mut k = String::new();
@@ -1211,7 +1215,7 @@ pub async fn import_from_sync_code_with_options(
     .await
 }
 
-/// 使用自定义口令导出加密备份文件（写入 `data/cloudglass_drives.cgvault` 并返回压缩密文串，含网盘 + 视频 Cookie + 偏好）
+/// 使用自定义口令导出加密备份文件（写入 `Release/data/cloudglass_drives.cgvault` 并返回压缩密文串，含网盘 + 视频 Cookie + 偏好）
 pub async fn export_passphrase_vault(
     client: &reqwest::Client,
     base_url: &str,
@@ -1290,7 +1294,15 @@ pub async fn import_passphrase_vault(
         return Err("请输入备份加密口令".to_string());
     }
     let blob = if encrypted_blob_or_empty.trim().is_empty() {
-        let local_file = data_dir.join(GDRIVE_BACKUP_FILE);
+        let primary_file = data_dir.join(GDRIVE_BACKUP_FILE);
+        let legacy_file = data_dir.join(LEGACY_GDRIVE_BACKUP_FILE);
+        let local_file = if primary_file.is_file() {
+            primary_file
+        } else if legacy_file.is_file() {
+            legacy_file
+        } else {
+            primary_file
+        };
         std::fs::read_to_string(&local_file).map_err(|_| {
             format!(
                 "未传入加密备份内容且本地不存在 {}",
@@ -1319,7 +1331,15 @@ pub async fn import_passphrase_vault_adaptive(
         return Err("请输入备份加密口令".to_string());
     }
     let blob = if encrypted_blob_or_empty.trim().is_empty() {
-        let local_file = data_dir.join(GDRIVE_BACKUP_FILE);
+        let primary_file = data_dir.join(GDRIVE_BACKUP_FILE);
+        let legacy_file = data_dir.join(LEGACY_GDRIVE_BACKUP_FILE);
+        let local_file = if primary_file.is_file() {
+            primary_file
+        } else if legacy_file.is_file() {
+            legacy_file
+        } else {
+            primary_file
+        };
         std::fs::read_to_string(&local_file).map_err(|_| {
             format!(
                 "未传入加密备份内容且本地不存在 {}",
@@ -1352,10 +1372,10 @@ fn normalize_cloud_backup_dir(target_cloud_dir: Option<&str>) -> String {
     if cleaned == "/" {
         return GDRIVE_BACKUP_DIR.to_string();
     }
-    // 若用户只传了盘符根（如 `/aliyun` 或 `/quark`），自动落入其下 `CloudGlassBackup` 目录
+    // 若用户只传了盘符根（如 `/aliyun` 或 `/quark`），自动落入其下 `PureCloudBackup` 目录
     let seg_count = cleaned.split('/').filter(|s| !s.is_empty()).count();
     if seg_count == 1 {
-        format!("{cleaned}/CloudGlassBackup")
+        format!("{cleaned}/PureCloudBackup")
     } else {
         cleaned
     }
@@ -1485,11 +1505,32 @@ pub async fn restore_vault_from_cloud_drive_adaptive(
     }
 
     let backup_dir = normalize_cloud_backup_dir(source_cloud_dir);
-    let full_cloud_file = format!("{backup_dir}/{GDRIVE_BACKUP_FILE}");
+    let mut candidate_files = vec![
+        format!("{backup_dir}/{GDRIVE_BACKUP_FILE}"),
+        format!("{backup_dir}/{LEGACY_GDRIVE_BACKUP_FILE}"),
+    ];
+    if let Some(prefix) = backup_dir.strip_suffix("/PureCloudBackup") {
+        let legacy_dir = format!("{prefix}/CloudGlassBackup");
+        candidate_files.push(format!("{legacy_dir}/{GDRIVE_BACKUP_FILE}"));
+        candidate_files.push(format!("{legacy_dir}/{LEGACY_GDRIVE_BACKUP_FILE}"));
+    }
 
-    let encrypted_blob = read_text_preview(client, base_url, token, &full_cloud_file)
-        .await
-        .map_err(|e| format!("读取云端加密备份 ({full_cloud_file}) 失败: {e}"))?;
+    let mut encrypted_blob = None;
+    let mut last_err = String::new();
+    for candidate in &candidate_files {
+        match read_text_preview(client, base_url, token, candidate).await {
+            Ok(text) => {
+                encrypted_blob = Some(text);
+                break;
+            }
+            Err(err) => {
+                if last_err.is_empty() {
+                    last_err = format!("读取云端加密备份 ({candidate}) 失败: {err}");
+                }
+            }
+        }
+    }
+    let encrypted_blob = encrypted_blob.ok_or(last_err)?;
 
     let key = derive_key_from_passphrase(passphrase.trim());
     let vault = decrypt_vault_with_raw_key(encrypted_blob.trim(), &key)?;
@@ -1893,6 +1934,27 @@ mod tests {
         assert_eq!(dst.startup_custom_path, "/gdrive");
         assert_eq!(dst.frontend_sync_prefs.get("pc.reader.paper").map(String::as_str), Some("warm"));
         assert!(!dst.frontend_sync_prefs.contains_key("secret_api_key"));
+    }
+
+    #[test]
+    fn test_pc_bug_033_purecloud_brand_sync_and_legacy_backup_compat() {
+        assert_eq!(GDRIVE_BACKUP_DIR, "/gdrive/PureCloudBackup");
+        assert_eq!(GDRIVE_BACKUP_FILE, "purecloud_drives.cgvault");
+        assert_eq!(normalize_cloud_backup_dir(None), "/gdrive/PureCloudBackup");
+        assert_eq!(
+            normalize_cloud_backup_dir(Some("/aliyun")),
+            "/aliyun/PureCloudBackup"
+        );
+        assert_eq!(
+            normalize_cloud_backup_dir(Some("/quark/CustomDir")),
+            "/quark/CustomDir"
+        );
+        assert!(parse_short_sync_input("purecloud://sync?u=http://127.0.0.1:1/cg-sync/t&k=abc").is_none());
+        assert!(parse_short_sync_input("cloudglass://sync?u=http://127.0.0.1:1/cg-sync/t&k=abc").is_none());
+        assert_eq!(
+            parse_short_sync_input("482-916"),
+            Some(("482916".to_string(), None))
+        );
     }
 }
 

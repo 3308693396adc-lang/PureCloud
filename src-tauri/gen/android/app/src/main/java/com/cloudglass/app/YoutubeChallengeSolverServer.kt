@@ -45,7 +45,7 @@ import java.util.concurrent.atomic.AtomicLong
  * - 全程运行于应用进程内，脱离前端弹窗生命周期，后台传输队列表达刷新直链时同样可用。
  */
 object YoutubeChallengeSolverServer {
-  private const val TAG = "CloudGlassYtSolver"
+  private const val TAG = "PureCloudYtSolver"
   private const val BRIDGE_FILE_NAME = "android_yt_solver_bridge.json"
   private const val ENGINE_VERSION = "android-webview-ejs-0.9.1"
   private const val INIT_TIMEOUT_SECONDS = 15L

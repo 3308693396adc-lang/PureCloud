@@ -133,6 +133,29 @@ export function notifyAndroidFirstPaintReady(): void {
   }
 }
 
+export function syncAndroidSafeAreaInsetsFromBridge(): boolean {
+  if (typeof window === "undefined" || typeof document === "undefined") return false;
+  const bridge = window.CloudGlassAndroid;
+  if (!bridge || typeof bridge.getSafeAreaInsetsJson !== "function") return false;
+  try {
+    const raw = bridge.getSafeAreaInsetsJson();
+    if (typeof raw !== "string" || !raw) return false;
+    const parsed = JSON.parse(raw) as Partial<Record<"top" | "right" | "bottom" | "left", unknown>>;
+    if (!parsed || typeof parsed !== "object") return false;
+    const root = document.documentElement;
+    root.setAttribute("data-cg-edge-to-edge", "1");
+    for (const side of ["top", "right", "bottom", "left"] as const) {
+      const val = parsed[side];
+      if (typeof val === "number" && Number.isFinite(val) && val >= 0) {
+        root.style.setProperty(`--cg-safe-${side}`, `${Math.round(val)}px`);
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function reassertAndroidMaxRefreshRate(): number | null {
   if (typeof window === "undefined") return null;
   const bridge = window.CloudGlassAndroid;

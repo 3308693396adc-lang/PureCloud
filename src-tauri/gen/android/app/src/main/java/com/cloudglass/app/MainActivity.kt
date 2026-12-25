@@ -82,7 +82,40 @@ class MainActivity : TauriActivity() {
   private var playerAccent = Color.DKGRAY
   @Volatile
   private var lastDispatchedImeKey: String = ""
+  @Volatile
+  private var lastSafeTopCss: Int = 0
+  @Volatile
+  private var lastSafeRightCss: Int = 0
+  @Volatile
+  private var lastSafeBottomCss: Int = 0
+  @Volatile
+  private var lastSafeLeftCss: Int = 0
+  @Volatile
+  private var lastDispatchedSafeAreaKey: String = ""
   private var displayListenerRegistered: Boolean = false
+
+  private fun applyTransparentSystemBarsAndCutout() {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      window.isStatusBarContrastEnforced = false
+      window.isNavigationBarContrastEnforced = false
+    }
+    @Suppress("DEPRECATION")
+    run {
+      window.statusBarColor = Color.TRANSPARENT
+      window.navigationBarColor = Color.TRANSPARENT
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      val lp = window.attributes
+      lp.layoutInDisplayCutoutMode =
+        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+      window.attributes = lp
+    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+      val lp = window.attributes
+      lp.layoutInDisplayCutoutMode =
+        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+      window.attributes = lp
+    }
+  }
 
   private fun parseBootColor(raw: String?, fallbackHex: String): Int {
     val clean = raw?.trim().orEmpty()
@@ -201,6 +234,7 @@ class MainActivity : TauriActivity() {
 
     // 3. 显式开启窗口级 GPU 硬件加速并在同分辨率内平滑解锁最高刷新率（禁止跨分辨率强切造成黑闪）
     window.addFlags(WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED)
+    applyTransparentSystemBarsAndCutout()
     unlockMaxRefreshRate()
 
     window.setBackgroundDrawable(buildBootBackdropDrawable())
@@ -210,7 +244,8 @@ class MainActivity : TauriActivity() {
       isAppearanceLightNavigationBars = !darkThemeActive
     }
 
-    // 4. 适配 Android 14/15/16 挖孔屏、手势导航条与软键盘 (IME) 安全边距，防止底部弹窗输入框被输入法遮挡
+    // 4. 真正全屏 Edge-to-Edge：WebView 完整铺满状态栏与底部手势栏后方（消除顶部/底部色差断层），
+    //    并通过 CSS 变量 --cg-safe-{top,right,bottom,left} 向前端注入精确安全区；软键盘弹起时仅抬起底部。
     val contentRoot = findViewById<View>(android.R.id.content)
     contentRoot?.background = buildBootBackdropDrawable()
     if (contentRoot != null) {
@@ -220,11 +255,20 @@ class MainActivity : TauriActivity() {
         )
         val ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime())
         val imeVisible = windowInsets.isVisible(WindowInsetsCompat.Type.ime())
-        if (immersiveVideoMode) {
-          v.setPadding(0, 0, 0, ime.bottom)
-        } else {
-          v.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, ime.bottom))
-        }
+        val density = resources.displayMetrics.density.coerceAtLeast(1f)
+        val imeBottomPx = if (imeVisible) ime.bottom else 0
+        val safeTopCss = if (immersiveVideoMode) 0 else kotlin.math.ceil(bars.top / density).toInt().coerceAtLeast(0)
+        val safeRightCss = if (immersiveVideoMode) 0 else kotlin.math.ceil(bars.right / density).toInt().coerceAtLeast(0)
+        val safeLeftCss = if (immersiveVideoMode) 0 else kotlin.math.ceil(bars.left / density).toInt().coerceAtLeast(0)
+        val safeBottomCss = if (immersiveVideoMode || imeBottomPx > 0) 0 else kotlin.math.ceil(bars.bottom / density).toInt().coerceAtLeast(0)
+
+        v.setPadding(0, 0, 0, imeBottomPx)
+        lastSafeTopCss = safeTopCss
+        lastSafeRightCss = safeRightCss
+        lastSafeBottomCss = safeBottomCss
+        lastSafeLeftCss = safeLeftCss
+        dispatchSafeAreaInsetsToWeb(safeTopCss, safeRightCss, safeBottomCss, safeLeftCss, force = false)
+
         val imeExtraPx = maxOf(0, ime.bottom - bars.bottom)
         dispatchImeInsetToWeb(imeVisible && imeExtraPx > 0, imeExtraPx)
         WindowInsetsCompat.CONSUMED
@@ -270,10 +314,12 @@ class MainActivity : TauriActivity() {
     unlockMaxRefreshRate()
     dispatchStoragePermissionToWeb(isAllFilesAccessGranted())
     if (!immersiveVideoMode) {
+      applyTransparentSystemBarsAndCutout()
       WindowCompat.getInsetsController(window, window.decorView).apply {
         isAppearanceLightStatusBars = !darkThemeActive
         isAppearanceLightNavigationBars = !darkThemeActive
       }
+      findViewById<View>(android.R.id.content)?.let { ViewCompat.requestApplyInsets(it) }
     }
   }
 
@@ -316,6 +362,7 @@ class MainActivity : TauriActivity() {
     webView.addJavascriptInterface(CloudGlassNativeBridge(), "CloudGlassAndroid")
     installBootVeil()
     unlockMaxRefreshRate()
+    findViewById<View>(android.R.id.content)?.let { ViewCompat.requestApplyInsets(it) }
   }
 
   /**
@@ -357,7 +404,7 @@ class MainActivity : TauriActivity() {
         ProxyController.getInstance().clearProxyOverride(executor) {}
       }
     } catch (e: Throwable) {
-      Log.w("CloudGlassMain", "同步 WebView 回环直连规则提示: ${e.message}")
+      Log.w("PureCloudMain", "同步 WebView 回环直连规则提示: ${e.message}")
     }
   }
 
@@ -368,7 +415,7 @@ class MainActivity : TauriActivity() {
       dm.registerDisplayListener(highRefreshDisplayListener, null)
       displayListenerRegistered = true
     } catch (e: Throwable) {
-      Log.w("CloudGlassMain", "注册 DisplayListener 提示: ${e.message}")
+      Log.w("PureCloudMain", "注册 DisplayListener 提示: ${e.message}")
     }
   }
 
@@ -445,7 +492,7 @@ class MainActivity : TauriActivity() {
       if (changed) {
         window.attributes = attrs
         Log.i(
-          "CloudGlassMain",
+          "PureCloudMain",
           "已申请同分辨率峰值高刷模式: modeId=${bestMode.modeId}, ${bestMode.physicalWidth}x${bestMode.physicalHeight}@${bestMode.refreshRate}Hz"
         )
       }
@@ -465,7 +512,7 @@ class MainActivity : TauriActivity() {
       }
       return bestMode.refreshRate
     } catch (e: Throwable) {
-      Log.w("CloudGlassMain", "切换高刷新率显示模式提示: ${e.message}")
+      Log.w("PureCloudMain", "切换高刷新率显示模式提示: ${e.message}")
       return 60f
     }
   }
@@ -551,12 +598,12 @@ class MainActivity : TauriActivity() {
           try {
             startActivity(intent)
           } catch (inner: Throwable) {
-            Log.e("CloudGlassMain", "startActivity ACTION_VIEW 失败: ${inner.message}")
+            Log.e("PureCloudMain", "startActivity ACTION_VIEW 失败: ${inner.message}")
           }
         }
         true
       } catch (e: Throwable) {
-        Log.e("CloudGlassMain", "解析或构建外部浏览器 Intent 失败: ${e.message}")
+        Log.e("PureCloudMain", "解析或构建外部浏览器 Intent 失败: ${e.message}")
         false
       }
     }
@@ -570,7 +617,7 @@ class MainActivity : TauriActivity() {
         }
         true
       } catch (e: Throwable) {
-        Log.w("CloudGlassMain", "写入系统剪贴板失败: ${e.message}")
+        Log.w("PureCloudMain", "写入系统剪贴板失败: ${e.message}")
         false
       }
     }
@@ -587,7 +634,7 @@ class MainActivity : TauriActivity() {
           val coerced = item.coerceToText(this@MainActivity)
           coerced?.toString() ?: ""
         } catch (e: Throwable) {
-          Log.w("CloudGlassMain", "读取系统剪贴板失败: ${e.message}")
+          Log.w("PureCloudMain", "读取系统剪贴板失败: ${e.message}")
           null
         }
       }
@@ -606,12 +653,12 @@ class MainActivity : TauriActivity() {
           }
         }
         if (!latch.await(1500L, TimeUnit.MILLISECONDS)) {
-          Log.w("CloudGlassMain", "读取系统剪贴板等待主线程超时")
+          Log.w("PureCloudMain", "读取系统剪贴板等待主线程超时")
           return null
         }
         return resultRef.get()
       } catch (e: Throwable) {
-        Log.w("CloudGlassMain", "跨线程读取系统剪贴板失败: ${e.message}")
+        Log.w("PureCloudMain", "跨线程读取系统剪贴板失败: ${e.message}")
         return null
       }
     }
@@ -632,7 +679,7 @@ class MainActivity : TauriActivity() {
         }
         true
       } catch (e: Throwable) {
-        Log.e("CloudGlassMain", "弹出内置视频站点登录窗失败: ${e.message}")
+        Log.e("PureCloudMain", "弹出内置视频站点登录窗失败: ${e.message}")
         false
       }
     }
@@ -654,7 +701,7 @@ class MainActivity : TauriActivity() {
             }
             startActivity(Intent.createChooser(intent, "选择外部视频播放器"))
           } catch (inner: Throwable) {
-            Log.w("CloudGlassMain", "唤起外部视频播放器失败: ${inner.message}")
+            Log.w("PureCloudMain", "唤起外部视频播放器失败: ${inner.message}")
           }
         }
         true
@@ -690,7 +737,7 @@ class MainActivity : TauriActivity() {
         }
         true
       } catch (e: Throwable) {
-        Log.e("CloudGlassMain", "启动内置原生视频播放器异常: ${e.message}", e)
+        Log.e("PureCloudMain", "启动内置原生视频播放器异常: ${e.message}", e)
         false
       }
     }
@@ -705,7 +752,7 @@ class MainActivity : TauriActivity() {
         }
         true
       } catch (e: Throwable) {
-        Log.w("CloudGlassMain", "异步更新原生播放器清晰度列表失败: ${e.message}")
+        Log.w("PureCloudMain", "异步更新原生播放器清晰度列表失败: ${e.message}")
         false
       }
     }
@@ -720,7 +767,7 @@ class MainActivity : TauriActivity() {
         }
         true
       } catch (e: Throwable) {
-        Log.w("CloudGlassMain", "推送原生播放器字幕失败: ${e.message}")
+        Log.w("PureCloudMain", "推送原生播放器字幕失败: ${e.message}")
         false
       }
     }
@@ -750,6 +797,11 @@ class MainActivity : TauriActivity() {
               WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             controller.hide(WindowInsetsCompat.Type.systemBars())
             contentRoot?.setPadding(0, 0, 0, 0)
+            lastSafeTopCss = 0
+            lastSafeRightCss = 0
+            lastSafeBottomCss = 0
+            lastSafeLeftCss = 0
+            dispatchSafeAreaInsetsToWeb(0, 0, 0, 0, force = true)
             requestedOrientation = if (landscape) {
               ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             } else {
@@ -758,6 +810,7 @@ class MainActivity : TauriActivity() {
           } else {
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            applyTransparentSystemBarsAndCutout()
             controller.show(WindowInsetsCompat.Type.systemBars())
             controller.isAppearanceLightStatusBars = !darkThemeActive
             controller.isAppearanceLightNavigationBars = !darkThemeActive
@@ -766,7 +819,7 @@ class MainActivity : TauriActivity() {
         }
         true
       } catch (e: Throwable) {
-        Log.w("CloudGlassMain", "切换视频沉浸全屏异常: ${e.message}")
+        Log.w("PureCloudMain", "切换视频沉浸全屏异常: ${e.message}")
         false
       }
     }
@@ -794,6 +847,7 @@ class MainActivity : TauriActivity() {
           GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(start, end))
         mainWebView?.setBackgroundColor(start)
         if (!immersiveVideoMode) {
+          applyTransparentSystemBarsAndCutout()
           WindowCompat.getInsetsController(window, window.decorView).apply {
             isAppearanceLightStatusBars = !darkThemeActive
             isAppearanceLightNavigationBars = !darkThemeActive
@@ -804,9 +858,26 @@ class MainActivity : TauriActivity() {
     }
 
     @JavascriptInterface
+    fun getSafeAreaInsetsJson(): String {
+      return JSONObject().apply {
+        put("top", lastSafeTopCss)
+        put("right", lastSafeRightCss)
+        put("bottom", lastSafeBottomCss)
+        put("left", lastSafeLeftCss)
+      }.toString()
+    }
+
+    @JavascriptInterface
     fun notifyFirstPaintReady(): Boolean {
       runOnUiThread {
         if (isFinishing || isDestroyed) return@runOnUiThread
+        dispatchSafeAreaInsetsToWeb(
+          lastSafeTopCss,
+          lastSafeRightCss,
+          lastSafeBottomCss,
+          lastSafeLeftCss,
+          force = true
+        )
         val wv = mainWebView
         if (wv != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
           runCatching {
@@ -898,7 +969,7 @@ class MainActivity : TauriActivity() {
       }
       true
     } catch (e: Throwable) {
-      Log.w("CloudGlassMain", "拉起存储权限设置页失败: ${e.message}")
+      Log.w("PureCloudMain", "拉起存储权限设置页失败: ${e.message}")
       false
     }
   }
@@ -919,6 +990,34 @@ class MainActivity : TauriActivity() {
         "window.__onAndroidNativeVideoEvent && window.__onAndroidNativeVideoEvent($quotedJson);",
         null
       )
+    }
+  }
+
+  private fun dispatchSafeAreaInsetsToWeb(
+    top: Int,
+    right: Int,
+    bottom: Int,
+    left: Int,
+    force: Boolean
+  ) {
+    val key = "$top:$right:$bottom:$left"
+    if (!force && key == lastDispatchedSafeAreaKey) return
+    lastDispatchedSafeAreaKey = key
+    val js = """
+      (function(){
+        try {
+          var root = document.documentElement;
+          if (!root) return;
+          root.setAttribute('data-cg-edge-to-edge', '1');
+          root.style.setProperty('--cg-safe-top', '${top}px');
+          root.style.setProperty('--cg-safe-right', '${right}px');
+          root.style.setProperty('--cg-safe-bottom', '${bottom}px');
+          root.style.setProperty('--cg-safe-left', '${left}px');
+        } catch (_) {}
+      })();
+    """.trimIndent()
+    runOnUiThread {
+      mainWebView?.evaluateJavascript(js, null)
     }
   }
 
@@ -1188,7 +1287,7 @@ class MainActivity : TauriActivity() {
           }
         }
       } catch (e: Throwable) {
-        Log.w("CloudGlassMain", "提取内置登录 Cookie 异常: ${e.message}")
+        Log.w("PureCloudMain", "提取内置登录 Cookie 异常: ${e.message}")
       } finally {
         runCatching {
           loginWebView.stopLoading()
@@ -1248,7 +1347,7 @@ class MainActivity : TauriActivity() {
         }
       }
     } catch (e: Throwable) {
-      Log.w("CloudGlassMain", "预写入 native_bin_path 异常: ${e.message}")
+      Log.w("PureCloudMain", "预写入 native_bin_path 异常: ${e.message}")
     }
 
     startOpenListForegroundDaemon()
@@ -1266,7 +1365,7 @@ class MainActivity : TauriActivity() {
         startService(svcIntent)
       }
     } catch (e: Throwable) {
-      Log.w("CloudGlassMain", "刷新 OAuth 后台保活状态异常: ${e.message}")
+      Log.w("PureCloudMain", "刷新 OAuth 后台保活状态异常: ${e.message}")
     }
   }
 
@@ -1282,7 +1381,7 @@ class MainActivity : TauriActivity() {
         startService(svcIntent)
       }
     } catch (e: Throwable) {
-      Log.e("CloudGlassMain", "启动 OpenListForegroundService 失败，将由 Rust 内核直接托管: ${e.message}")
+      Log.e("PureCloudMain", "启动 OpenListForegroundService 失败，将由 Rust 内核直接托管: ${e.message}")
     }
   }
 

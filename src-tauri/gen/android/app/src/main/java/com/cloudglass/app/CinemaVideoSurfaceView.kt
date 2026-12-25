@@ -27,7 +27,7 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * CloudGlass 影院级 OpenGL ES 2.0 硬件视频渲染画布：
+ * Pure Cloud 影院级 OpenGL ES 2.0 硬件视频渲染画布：
  * - 零拷贝直通 MediaCodec -> SurfaceTexture -> GL_TEXTURE_EXTERNAL_OES -> GPU Fragment Shader -> Screen；
  * - 内置 AMD FidelityFX CAS 对比度自适应超清锐化 + 去灰雾动态微 HDR 色调映射（消除压制片发糊发灰，绝不振铃）；
  * - 内置 8 大影院实时滤镜（原片 / 浓彩 / 暖阳 / 明亮 / 复古 / 清冷 / 森系 / 影院）+ 强度实时调节 + 按住对比原画；
@@ -420,7 +420,7 @@ class CinemaVideoSurfaceView(
     viewW = max(1, width)
     viewH = max(1, height)
 
-    val thread = HandlerThread("CloudGlassGLVideo", Process.THREAD_PRIORITY_DISPLAY).also {
+    val thread = HandlerThread("PureCloudGLVideo", Process.THREAD_PRIORITY_DISPLAY).also {
       it.start()
     }
     val handler = Handler(thread.looper)

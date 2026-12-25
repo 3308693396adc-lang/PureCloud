@@ -36,7 +36,7 @@ pnpm tauri build --no-bundle
 pnpm tauri android build --apk --target aarch64 --ci
 ```
 
-完成构建后，先在受保护的签名环境中对 `src-tauri/target/release/cloudglass.exe` 和 `src-tauri/binaries/openlist.exe` 签名。移除当前进程中的密钥路径和密码变量，在 Windows 中运行下面的命令。打包只需要验证用的证书指纹、版本码和私有规则，检查不通过不会生成正式候选目录。
+完成构建后，先在受保护的签名环境中对 `src-tauri/target/release/purecloud.exe` 和 `src-tauri/binaries/openlist.exe` 签名。移除当前进程中的密钥路径和密码变量，在 Windows 中运行下面的命令。打包只需要验证用的证书指纹、版本码和私有规则，检查不通过不会生成正式候选目录。
 
 ```powershell
 python -B scripts/package_release.py

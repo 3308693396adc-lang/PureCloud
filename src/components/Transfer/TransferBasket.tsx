@@ -1367,7 +1367,9 @@ export const TransferBasket = memo(function TransferBasket({
     e.stopPropagation();
     setDropZoneHover(false);
 
-    const cloudRaw = e.dataTransfer.getData("application/x-cloudglass-entry");
+    const cloudRaw =
+      e.dataTransfer.getData("application/x-purecloud-entry") ||
+      e.dataTransfer.getData("application/x-cloudglass-entry");
     if (cloudRaw && onAddCloudEntry) {
       try {
         const entry = JSON.parse(cloudRaw) as FsEntry;
@@ -1550,7 +1552,7 @@ export const TransferBasket = memo(function TransferBasket({
       onDragOver={handleDragOverZone}
       onDragLeave={handleDragLeaveZone}
       onDrop={handleDropOnZone}
-      className={`pointer-events-none fixed inset-x-0 flex justify-center px-3.5 pb-[env(safe-area-inset-bottom)] lg:left-[var(--cg-sidebar-offset,252px)] ${
+      className={`pointer-events-none fixed inset-x-0 flex justify-center px-3.5 pb-[var(--cg-safe-bottom,env(safe-area-inset-bottom,0px))] lg:left-[var(--cg-sidebar-offset,252px)] ${
         expanded ? "bottom-3 z-40 lg:bottom-5" : "bottom-3 z-30 lg:bottom-5"
       }`}
     >

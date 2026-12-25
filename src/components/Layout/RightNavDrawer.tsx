@@ -444,7 +444,7 @@ export const RightNavDrawer = memo(function RightNavDrawer({
           width: drawerWidth,
           contain: "layout style paint",
         }}
-        className="liquid-glass-elevated cg-drawer-surface cg-gpu-layer cg-text fixed top-0 bottom-0 left-0 z-10 flex flex-col overflow-hidden rounded-r-[26px] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] will-change-transform select-none"
+        className="liquid-glass-elevated cg-drawer-surface cg-gpu-layer cg-text fixed top-0 bottom-0 left-0 z-10 flex flex-col overflow-hidden rounded-r-[26px] pt-[var(--cg-safe-top,env(safe-area-inset-top,0px))] pb-[var(--cg-safe-bottom,env(safe-area-inset-bottom,0px))] pl-[var(--cg-safe-left,env(safe-area-inset-left,0px))] will-change-transform select-none"
       >
         {/* 极简顶部栏 */}
         <div className="flex shrink-0 items-center justify-between px-5 pt-4 pb-3">

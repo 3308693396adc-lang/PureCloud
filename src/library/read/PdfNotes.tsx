@@ -148,7 +148,7 @@ export function PdfNotes({
             onClick={() => setOpen(false)}
           >
             <aside
-              className="cg-text flex h-full w-[min(90%,340px)] flex-col gap-3 overflow-y-auto bg-[var(--cg-surface-card-solid)] p-5 shadow-xl"
+              className="cg-text flex h-full w-[min(90%,340px)] flex-col gap-3 overflow-y-auto bg-[var(--cg-surface-card-solid)] px-5 pt-[calc(1.25rem+var(--cg-safe-top,0px))] pb-[calc(1.25rem+var(--cg-safe-bottom,0px))] shadow-xl"
               onClick={(e) => e.stopPropagation()}
             >
               <header className="flex items-center justify-between text-sm font-semibold">

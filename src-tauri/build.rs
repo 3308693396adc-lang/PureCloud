@@ -60,7 +60,7 @@ fn main() {
 
     if target_os == "windows" && target_env == "msvc" {
         let out_dir = std::path::PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR missing"));
-        let manifest_path = out_dir.join("cloudglass-common-controls.manifest");
+        let manifest_path = out_dir.join("purecloud-common-controls.manifest");
         let manifest_xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <dependency>

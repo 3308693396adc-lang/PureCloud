@@ -448,44 +448,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cloudglass"
-version = "1.0.1"
-dependencies = [
- "aes",
- "aes-gcm",
- "base64 0.22.1",
- "bytes",
- "chrono",
- "cipher",
- "curve25519-dalek",
- "encoding_rs",
- "flate2",
- "futures-util",
- "hkdf",
- "if-addrs",
- "jni",
- "log",
- "rand 0.8.8",
- "regex",
- "reqwest 0.12.28",
- "rusqlite",
- "serde",
- "serde_json",
- "sevenz-rust",
- "sha2",
- "spake2",
- "subtle",
- "tar",
- "tauri",
- "tauri-build",
- "tokio",
- "tokio-util",
- "windows-sys 0.59.0",
- "winreg 0.52.0",
- "zip",
-]
-
-[[package]]
 name = "combine"
 version = "4.6.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2963,6 +2925,44 @@ checksum = "6f42ea446cab60335f76979ec15e12619a2165b5ae2c12166bef27d283a9fadf"
 dependencies = [
  "idna",
  "psl-types",
+]
+
+[[package]]
+name = "purecloud"
+version = "1.0.2"
+dependencies = [
+ "aes",
+ "aes-gcm",
+ "base64 0.22.1",
+ "bytes",
+ "chrono",
+ "cipher",
+ "curve25519-dalek",
+ "encoding_rs",
+ "flate2",
+ "futures-util",
+ "hkdf",
+ "if-addrs",
+ "jni",
+ "log",
+ "rand 0.8.8",
+ "regex",
+ "reqwest 0.12.28",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sevenz-rust",
+ "sha2",
+ "spake2",
+ "subtle",
+ "tar",
+ "tauri",
+ "tauri-build",
+ "tokio",
+ "tokio-util",
+ "windows-sys 0.59.0",
+ "winreg 0.52.0",
+ "zip",
 ]
 
 [[package]]

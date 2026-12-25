@@ -287,7 +287,9 @@ export function MediaPreviewModal({
       {entry && (
         <div
           className={`fixed inset-0 z-50 flex flex-col items-center justify-center ${
-            docFullscreen && isRichDoc ? "p-0" : "p-2 sm:p-4 md:p-6"
+            docFullscreen && isRichDoc
+              ? "p-0"
+              : "px-2 pt-[calc(0.5rem+var(--cg-safe-top,0px))] pb-[calc(0.5rem+var(--cg-safe-bottom,0px))] sm:p-4 md:p-6"
           }`}
         >
           <motion.div

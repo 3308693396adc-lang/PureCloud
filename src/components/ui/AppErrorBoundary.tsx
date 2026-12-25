@@ -27,7 +27,7 @@ export class AppErrorBoundary extends Component<
   }
 
   componentDidCatch(error: Error, info: ErrorInfo): void {
-    console.error("[CloudGlass AppErrorBoundary]", error, info.componentStack);
+    console.error("[Pure Cloud AppErrorBoundary]", error, info.componentStack);
     this.setState({ componentStack: info.componentStack || "" });
   }
 

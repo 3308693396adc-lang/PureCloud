@@ -12,7 +12,7 @@ VERSION_FILES = {
     "package.json": r'(?m)^  "version": "([^"]+)"',
     "src-tauri/tauri.conf.json": r'(?m)^  "version": "([^"]+)"',
     "src-tauri/Cargo.toml": r'(?m)^version = "([^"]+)"',
-    "src-tauri/Cargo.lock": r'(?m)^name = "cloudglass"\nversion = "([^"]+)"',
+    "src-tauri/Cargo.lock": r'(?m)^name = "purecloud"\nversion = "([^"]+)"',
 }
 
 

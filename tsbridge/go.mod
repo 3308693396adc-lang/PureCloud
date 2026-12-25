@@ -1,4 +1,4 @@
-module cloudglass/tsbridge
+module purecloud/tsbridge
 
 go 1.26.0
 
