@@ -3,10 +3,41 @@ use crate::companion_bridge::{
 };
 use crate::storage::{CloudDriveKind, MountedDriveSummary};
 use serde_json::Value;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn resolve_golden_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../contracts/golden_fixtures")
+    if let Ok(explicit) = std::env::var("PURE_SERIES_GOLDEN_DIR") {
+        let p = PathBuf::from(explicit);
+        if p.exists() {
+            return p;
+        }
+    }
+    if let Ok(root) = std::env::var("PURE_SERIES_ROOT") {
+        let p = Path::new(&root).join("contracts").join("golden_fixtures");
+        if p.exists() {
+            return p;
+        }
+    }
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let candidates = [
+        manifest_dir
+            .join("..")
+            .join("..")
+            .join("contracts")
+            .join("golden_fixtures"),
+        manifest_dir
+            .join("..")
+            .join(".governance")
+            .join("contracts")
+            .join("golden_fixtures"),
+        PathBuf::from(r"F:\AI_Workspace\Projects\Pure series\contracts\golden_fixtures"),
+    ];
+    for c in candidates {
+        if c.exists() {
+            return c;
+        }
+    }
+    panic!("无法定位共享 Golden Fixtures 目录 contracts/golden_fixtures");
 }
 
 fn load_golden(name: &str) -> Value {

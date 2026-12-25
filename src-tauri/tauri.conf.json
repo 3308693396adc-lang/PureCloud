@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "PureCloud",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "identifier": "com.cloudglass.app",
   "build": {
     "beforeDevCommand": "pnpm dev",
@@ -17,11 +17,8 @@
   },
   "bundle": {
     "active": true,
-    "publisher": "Pure Cloud",
-    "copyright": "Copyright © 2026 PureCloud copyright holder(s).",
-    "license": "AGPL-3.0-only",
-    "licenseFile": "../LICENSE",
     "targets": "all",
+    "publisher": "Pure Cloud",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

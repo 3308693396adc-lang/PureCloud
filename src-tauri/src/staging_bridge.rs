@@ -149,7 +149,7 @@ pub(crate) fn is_hard_business_rejection(err: &str) -> bool {
         || err.contains("容量不足")
 }
 
-/// 自动卸载清除作用域内创建的受控临时文件（严格落在 `data/temp`）
+/// 自动卸载清除作用域内创建的受控临时文件（严格落在 `F:\CloudGlass\data\temp`）
 struct TempFileGuard {
     path: PathBuf,
 }
@@ -584,7 +584,7 @@ pub(crate) fn task_name_matches_item(task_name: &str, src_dir: &str, item_name: 
 }
 
 // ============================================================================
-// 国内外智能分流源端客户端 + 4MB 分块流式桥接兜底（临时文件严格落在 data/temp）
+// 国内外智能分流源端客户端 + 4MB 分块流式桥接兜底（临时文件严格落在 F:\CloudGlass\data\temp）
 // ============================================================================
 
 pub(crate) async fn extract_quark_mount_cookie_pub(
@@ -1144,7 +1144,7 @@ async fn put_local_file_stream_to_openlist(
     Ok(exact_size)
 }
 
-/// 单文件 4MB 分块流式桥接兜底：源端按对应网盘代理分流以 4MB 块流式落入 `data/temp`，随后流式 `PUT /api/fs/put`
+/// 单文件 4MB 分块流式桥接兜底：源端按对应网盘代理分流以 4MB 块流式落入 `F:\CloudGlass\data\temp`，随后流式 `PUT /api/fs/put`
 #[allow(clippy::too_many_arguments)]
 async fn bridge_single_cloud_file_4mb(
     transfer_engine: &Arc<TransferEngine>,
@@ -1258,7 +1258,7 @@ async fn bridge_single_cloud_file_4mb(
         .await
         .map_err(|e| format!("创建临时流式缓冲文件失败 ({}): {e}", temp_part_path.display()))?;
 
-    // 严格以 4MB 聚合缓冲块流式写入 data/temp，严禁全量加载进内存
+    // 严格以 4MB 聚合缓冲块流式写入 F:\CloudGlass\data\temp，严禁全量加载进内存
     let mut chunk_buf: Vec<u8> = Vec::with_capacity(STREAM_BRIDGE_CHUNK_BYTES);
     let mut byte_stream = dl_resp.bytes_stream();
     let mut downloaded: u64 = 0;

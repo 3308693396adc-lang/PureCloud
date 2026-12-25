@@ -4604,19 +4604,19 @@ mod tests {
     #[test]
     fn test_aliyun_to_quark_routes_via_clean_direct_stream_and_fallback_classifier() {
         assert!(needs_rust_direct_stream_copy(
-            "/aliyun/示例 视频/样片",
-            "/quark/示例/样片"
+            "/aliyun/电视剧 动漫/乾隆王朝",
+            "/quark/电视剧/乾隆王朝"
         ));
         assert!(needs_rust_direct_stream_copy("/gdrive/movies", "/quark/视频"));
         assert!(needs_rust_direct_stream_copy(
-            "/computer/示例盘/Example Files/Reports/note",
+            "/computer/F盘/Pure series/Release/note",
             "/local/Download"
         ));
         assert!(needs_rust_direct_stream_copy(
-            "/computer/示例盘/资料",
+            "/computer/F盘/资料",
             "/aliyun/备份"
         ));
-        assert!(!needs_rust_direct_stream_copy("/computer/示例盘/a", "/computer/示例盘/b"));
+        assert!(!needs_rust_direct_stream_copy("/computer/F盘/a", "/computer/F盘/b"));
         assert!(!needs_rust_direct_stream_copy("/quark/a", "/quark/b"));
         assert!(!needs_rust_direct_stream_copy("/quark/a", "/aliyun/b"));
 

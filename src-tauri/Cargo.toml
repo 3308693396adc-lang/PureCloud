@@ -1,9 +1,8 @@
 [package]
 name = "purecloud"
-version = "1.0.2"
-description = "Pure Cloud open source client for Windows and Android"
-authors = ["PureCloud copyright holder(s)"]
-license = "AGPL-3.0-only"
+version = "1.0.3"
+description = "Pure Cloud Liquid Glass Cross-Cloud File Manager"
+authors = ["Pure Cloud Team"]
 edition = "2021"
 
 [lib]

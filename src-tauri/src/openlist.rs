@@ -1117,7 +1117,7 @@ impl OpenListManager {
                 let err = if self.sandbox_policy.is_enabled() {
                     "SANDBOX_BINARY_MISSING: 沙盒 bin_dir 中未找到 openlist.exe（已禁用正式目录回退扫描）".to_string()
                 } else {
-                    "未找到 OpenList 内核文件，请运行 scripts/build-openlist-slim.ps1 -Deploy".to_string()
+                    "未找到 OpenList 内核文件，请运行 scripts/fetch-openlist.ps1".to_string()
                 };
                 self.last_error = Some(err.clone());
                 return Err(err);

@@ -50,7 +50,7 @@ export async function discoverUnifiedSync(): Promise<UnifiedSyncStatusDto | null
     const dto = await invoke<UnifiedSyncStatusDto>("unified_sync_discover");
     unifiedSnapshot = dto;
     if (status.mode !== "peer" && status.mode !== "host") {
-      if (dto.connected_peer && dto.library_authorized) {
+      if (dto.connected_peer) {
         publish({
           ...status,
           mode: "tailscale",

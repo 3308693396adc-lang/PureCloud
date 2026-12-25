@@ -152,7 +152,7 @@ function buildHarnessPlugin() {
         configured: true,
         cookie_count: 14,
         authorized_sites: ["YouTube", "抖音"],
-        storage_path: "C:\\\\Fixture\\\\data\\\\video_cookies.txt",
+        storage_path: "F:\\\\Pure series\\\\PureCloud\\\\Release\\\\data\\\\video_cookies.txt",
       },
       baiduAuth: {
         configured: false,
@@ -202,7 +202,7 @@ function buildHarnessPlugin() {
         if (cmd === "video_get_toolchain_status") {
           return {
             platform: "windows",
-            bin_dir: "C:\\\\Fixture\\\\data\\\\bin",
+            bin_dir: "F:\\\\Pure series\\\\PureCloud\\\\Release\\\\data\\\\bin",
             ytdlp_ready: true,
             ytdlp_path: "yt-dlp.exe",
             ffmpeg_ready: true,
@@ -246,7 +246,7 @@ function buildHarnessPlugin() {
             ],
             toolchain: {
               platform: "windows",
-              bin_dir: "C:\\\\Fixture\\\\data\\\\bin",
+              bin_dir: "F:\\\\Pure series\\\\PureCloud\\\\Release\\\\data\\\\bin",
               ytdlp_ready: true,
               ytdlp_path: "yt-dlp.exe",
               ffmpeg_ready: true,

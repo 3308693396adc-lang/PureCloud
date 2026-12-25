@@ -1,3 +1,6 @@
+import java.io.FileInputStream
+import java.nio.charset.StandardCharsets
+import java.util.Base64
 import java.util.Properties
 import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
@@ -70,21 +73,87 @@ val isDirectReleaseOrProfileSigningRequest = requestedTasks.any { taskName ->
     requiresReleaseOrProfileSigning(leaf)
 }
 
-// Never discover credentials in the builder's personal profile.
-// Resolve links and ".." before comparing with the source checkout.
-val checkout = rootProject.projectDir.toPath().resolve("../../..").toRealPath()
-val resolvedStoreFile = envTrimmedOrNull("PURECLOUD_KEYSTORE_FILE")
-    ?.let { File(it) }
-    ?.takeIf { it.isAbsolute && it.isFile }
-    ?.let { it.toPath().toRealPath() }
-    ?.takeUnless { it.startsWith(checkout) }
-    ?.toFile()
-val resolvedStorePassword = envSecretOrNull("PURECLOUD_KEYSTORE_PASSWORD")
-val resolvedKeyAlias = envTrimmedOrNull("PURECLOUD_KEY_ALIAS")
-val resolvedKeyPassword = envSecretOrNull("PURECLOUD_KEY_PASSWORD") ?: resolvedStorePassword
-val hasValidReleaseSigning = resolvedStoreFile != null && !resolvedStorePassword.isNullOrEmpty() &&
-    !resolvedKeyAlias.isNullOrEmpty() && !resolvedKeyPassword.isNullOrEmpty()
-val signingErrorText = "Release 需要显式指定仓外密钥库的绝对路径、别名和密码，禁止回退到调试签名。"
+val userHomePath = envTrimmedOrNull("USERPROFILE") ?: System.getProperty("user.home") ?: ""
+val signingDir = envTrimmedOrNull("PURECLOUD_SIGNING_DIR")?.let { File(it) }
+    ?: File(userHomePath, ".purecloud-release")
+val keyPropsFile = File(signingDir, "key.properties")
+val dpapiFile = File(signingDir, "credentials.dpapi")
+
+val keyProps = Properties()
+if (keyPropsFile.isFile) {
+    FileInputStream(keyPropsFile).use { keyProps.load(it) }
+}
+fun propTrimmedOrNull(key: String): String? = keyProps.getProperty(key)?.trim()?.takeIf { it.isNotEmpty() }
+fun propSecretOrNull(key: String): String? = keyProps.getProperty(key)?.takeIf { it.isNotEmpty() }
+
+val explicitStorePass = envSecretOrNull("PURECLOUD_KEYSTORE_PASSWORD") ?: propSecretOrNull("storePassword")
+val explicitKeyPass = envSecretOrNull("PURECLOUD_KEY_PASSWORD") ?: propSecretOrNull("keyPassword")
+
+var dpapiStorePass: String? = null
+var dpapiKeyPass: String? = null
+if (!isPureNonSigningInvocation &&
+    (explicitStorePass == null || explicitKeyPass == null) &&
+    dpapiFile.isFile &&
+    System.getProperty("os.name").lowercase().contains("win")
+) {
+    val execOut = providers.exec {
+        isIgnoreExitValue = true
+        environment("_PS_DPAPI_FILE", dpapiFile.absolutePath)
+        commandLine(
+            "powershell.exe",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Add-Type -AssemblyName System.Security; " +
+                "\$raw = [System.IO.File]::ReadAllBytes(\$env:_PS_DPAPI_FILE); " +
+                "\$dec = [System.Security.Cryptography.ProtectedData]::Unprotect(\$raw, \$null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser); " +
+                "\$obj = [System.Text.Encoding]::UTF8.GetString(\$dec) | ConvertFrom-Json; " +
+                "Write-Output ('SP:' + [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes([string]\$obj.storePassword))); " +
+                "Write-Output ('KP:' + [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes([string]\$obj.keyPassword)))"
+        )
+    }
+    if (execOut.result.get().exitValue == 0) {
+        for (line in execOut.standardOutput.asText.get().lines().map { it.trim() }) {
+            if (line.startsWith("SP:")) {
+                val b64 = line.removePrefix("SP:")
+                if (b64.isNotEmpty()) {
+                    dpapiStorePass = String(Base64.getDecoder().decode(b64), StandardCharsets.UTF_8)
+                }
+            } else if (line.startsWith("KP:")) {
+                val b64 = line.removePrefix("KP:")
+                if (b64.isNotEmpty()) {
+                    dpapiKeyPass = String(Base64.getDecoder().decode(b64), StandardCharsets.UTF_8)
+                }
+            }
+        }
+    }
+}
+
+val rawStorePath = envTrimmedOrNull("PURECLOUD_KEYSTORE_FILE") ?: propTrimmedOrNull("storeFile")
+val resolvedStoreFile: File? = rawStorePath?.let { p ->
+    val candidate = File(p)
+    if (candidate.isAbsolute) candidate else File(signingDir, p)
+}
+val resolvedStorePassword = explicitStorePass ?: dpapiStorePass
+val resolvedKeyAlias = envTrimmedOrNull("PURECLOUD_KEY_ALIAS") ?: propTrimmedOrNull("keyAlias")
+val resolvedKeyPassword = explicitKeyPass ?: dpapiKeyPass ?: resolvedStorePassword
+
+val missingItems = mutableListOf<String>()
+if (resolvedStoreFile == null) {
+    missingItems.add("storeFile (未设置 PURECLOUD_KEYSTORE_FILE 且未找到 ${keyPropsFile.absolutePath})")
+} else if (!resolvedStoreFile.isFile) {
+    missingItems.add("storeFile 指向的密钥库文件不存在: ${resolvedStoreFile.absolutePath}")
+}
+if (resolvedStorePassword.isNullOrEmpty()) missingItems.add("storePassword (未提供 PURECLOUD_KEYSTORE_PASSWORD 或有效 credentials.dpapi)")
+if (resolvedKeyAlias.isNullOrEmpty()) missingItems.add("keyAlias (未提供 PURECLOUD_KEY_ALIAS 或 key.properties keyAlias)")
+if (resolvedKeyPassword.isNullOrEmpty()) missingItems.add("keyPassword (未提供 PURECLOUD_KEY_PASSWORD 或有效 credentials.dpapi)")
+
+val hasValidReleaseSigning = missingItems.isEmpty()
+val signingErrorText =
+    "[PureCloud Signing Gate] Release 构建缺少正式签名凭据，禁止回退 Debug 签名或生成未签名 APK。\n" +
+        "缺失项: ${missingItems.joinToString("; ")}\n" +
+        "请配置环境变量 (PURECLOUD_KEYSTORE_FILE / PURECLOUD_KEYSTORE_PASSWORD / PURECLOUD_KEY_ALIAS / PURECLOUD_KEY_PASSWORD) " +
+        "或确认仓外目录 ${signingDir.absolutePath} 下的密钥与加密凭据完整。"
 
 if (isDirectReleaseOrProfileSigningRequest && !hasValidReleaseSigning) {
     throw GradleException(signingErrorText)

@@ -26,7 +26,6 @@ pub mod staging_bridge;
 pub mod storage;
 mod subtitle_translate;
 pub mod sync_vault;
-mod updates;
 pub mod transfer;
 pub mod ts_to_mp4;
 mod video_captions;
@@ -60,7 +59,7 @@ use media_gateway::{MediaGateway, VideoFastStartResponse, VideoPlaySourcesRespon
 use openlist::{EngineRunState, EngineStatusSnapshot, OpenListManager};
 use paths::{AppPaths, SandboxPolicy};
 use proxy::{
-    instant_offline_gdrive_probe_status, probe_google_drive_nonblocking,
+    instant_offline_gdrive_probe_status, probe_google_drive_nonblocking, resolve_effective_proxy,
     resolve_effective_proxy_with_data_dir,
 };
 use share_transfer::{
@@ -70,15 +69,17 @@ use share_transfer::{
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock as StdRwLock};
 use storage::{
-    GoogleLoopbackPollResult, GoogleLoopbackStartResult, MountAliyunInput, MountGenericDriveInput,
-    MountGoogleDriveInput, MountQuarkInput, MountedDriveSummary, OpenListDriverTemplate,
-    QuarkQrPollResult, QuarkQrStartResult, RenameDriveInput, RenameDriveResult,
+    GoogleDriveReauthStartResult, GoogleLoopbackPollResult, GoogleLoopbackStartResult,
+    MountAliyunInput, MountGenericDriveInput, MountGoogleDriveInput, MountQuarkInput,
+    MountedDriveSummary, OpenListDriverTemplate, QuarkQrPollResult, QuarkQrStartResult,
+    RenameDriveInput, RenameDriveResult,
 };
 use sync_vault::{LanSyncSessionInfo, SyncCoordinator, SyncImportReport, VaultExportResult};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 use tokio::sync::Mutex;
 use transfer::{
     BasketInputItem, ConflictPolicy, TransferEngine, TransferOperation, TransferQueueSnapshot,
+    TransferTaskState,
 };
 use video_ingest::{
     MediaToolchainStatus, SubmitVideoIngestInput, VideoAuthStatus, VideoInspectResult,
@@ -667,7 +668,7 @@ async fn video_open_login_window(
             proxy::fast_verify_overseas_reachability(&resolved_proxy, gdrive_ok).await?;
         }
 
-        // 国内直连与海外代理严格分置独立便携 WebView2 目录（均位于 data\webview2 下，独立于其他用户）
+        // 国内直连与海外代理严格分置独立便携 WebView2 目录（均位于 Release\data\webview2 下，100% 零 AppData 污染）
         let (win_label, profile_subdir) = if is_overseas {
             ("cg-video-login-overseas", "video_auth_overseas")
         } else {
@@ -1293,6 +1294,63 @@ async fn google_loopback_poll(session_id: String) -> Result<GoogleLoopbackPollRe
 #[tauri::command]
 async fn google_loopback_cancel(session_id: String) -> Result<(), String> {
     storage::cancel_google_loopback_session(&session_id).await
+}
+
+#[tauri::command]
+async fn google_drive_reauth_start(
+    state: State<'_, AppState>,
+    drive_id: i64,
+) -> Result<GoogleDriveReauthStartResult, String> {
+    let (client, base_url, token, proxy_url) = {
+        let mut mgr = state.manager.lock().await;
+        let resolved = resolve_effective_proxy_with_data_dir(&mgr.config, Some(&mgr.paths.data_dir));
+        let (c, u, t) = mgr.client_and_credentials().await?;
+        (c, u, t, resolved.effective_proxy)
+    };
+    storage::start_google_drive_reauth(&client, &base_url, &token, drive_id, proxy_url).await
+}
+
+#[tauri::command]
+async fn google_drive_reauth_complete(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    drive_id: i64,
+    session_id: Option<String>,
+    refresh_token: Option<String>,
+) -> Result<MountedDriveSummary, String> {
+    let final_rt = if let Some(sid) = session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let poll = storage::poll_google_loopback_session(sid).await?;
+        if poll.state != "completed" {
+            return Err(
+                poll.error
+                    .unwrap_or_else(|| format!("浏览器授权尚未完成（当前状态：{}）", poll.state)),
+            );
+        }
+        poll.refresh_token
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| "浏览器授权回调未返回有效的 Refresh Token".to_string())?
+    } else if let Some(rt) = refresh_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        rt.to_string()
+    } else {
+        return Err("缺少授权会话或 Refresh Token，无法完成原地续签".to_string());
+    };
+
+    let (client, base_url, token, data_dir) = {
+        let mut mgr = state.manager.lock().await;
+        let (c, u, t) = mgr.client_and_credentials().await?;
+        (c, u, t, mgr.paths.data_dir.clone())
+    };
+    let updated =
+        storage::complete_google_drive_reauth(&client, &base_url, &token, drive_id, &final_rt)
+            .await?;
+    vpn_guard::remove_standby_mounts(&data_dir, std::slice::from_ref(&updated.mount_path));
+    sync_storage_count_and_emit(&app, &state).await;
+    let _ = app.emit("drives-updated", ());
+    Ok(updated)
 }
 
 #[tauri::command]
@@ -3329,8 +3387,6 @@ async fn embedded_tailscale_login_auth_key(
 async fn embedded_tailscale_logout(
     state: State<'_, AppState>,
 ) -> Result<embedded_tailscale::EmbeddedTailscaleStatusDto, String> {
-    let link = state.bridge_manager.lock().await.library.clone();
-    link.clear_vault_permission().await;
     let (_, hostname) = resolve_outbound_proxy_for_tsnet(&state).await;
     {
         let link = state.bridge_manager.lock().await.library.clone();
@@ -3614,6 +3670,645 @@ async fn save_desktop_tailscale_share(
     let _ = app.emit("engine-status-updated", &final_snap);
     let _ = app.emit("drives-updated", ());
     Ok(final_snap)
+}
+
+/// 供自动化验收使用的内核与存储/文件系统端到端自检入口
+pub async fn run_headless_self_test() -> Result<EngineStatusSnapshot, String> {
+    let sandbox_policy = SandboxPolicy::init_process_guard()?;
+    let paths = AppPaths::resolve_with_policy(&sandbox_policy)?;
+    paths.apply_portable_webview_env();
+    let sandbox = sandbox_policy.is_enabled();
+    let cfg = if sandbox {
+        CloudGlassConfig::default()
+    } else {
+        CloudGlassConfig::load_or_create(&paths.config_file)
+    };
+    let resolved = if sandbox { offline_sandbox_proxy() } else { resolve_effective_proxy(&cfg) };
+    let mut mgr = OpenListManager::new_with_policy(paths, cfg, resolved.clone(), sandbox_policy);
+
+    mgr.start_or_restart().await?;
+    mgr.gdrive_status = if sandbox {
+        instant_offline_gdrive_probe_status("WP-00A")
+    } else {
+        probe_google_drive_nonblocking(&resolved).await
+    };
+
+    // 校验挂载查询与根目录读取闭环
+    let (client, base_url, token) = mgr.client_and_credentials().await?;
+    let _drives = storage::list_mounted_drives(&client, &base_url, &token).await?;
+    let _root = fs_ops::list_directory(&client, &base_url, &token, "/", false).await?;
+
+    let snap = mgr.snapshot();
+    mgr.stop();
+    Ok(snap)
+}
+
+/// 阶段 2 端到端冒烟验收：夸克扫码会话 + 存储挂载/卸载 + 单栏文件增删改查 + 流媒体 /d/ 直链验证
+pub async fn run_stage2_smoke_test() -> Result<serde_json::Value, String> {
+    let sandbox_policy = SandboxPolicy::init_process_guard()?;
+    if sandbox_policy.is_enabled() {
+        return Err("SANDBOX_VIOLATION: this smoke test requires external services".to_string());
+    }
+    let paths = AppPaths::resolve_with_policy(&sandbox_policy)?;
+    paths.apply_portable_webview_env();
+    let cfg = CloudGlassConfig::load_or_create(&paths.config_file);
+    let resolved = resolve_effective_proxy(&cfg);
+    let mut mgr = OpenListManager::new_with_policy(paths.clone(), cfg, resolved, sandbox_policy);
+
+    mgr.start_or_restart().await?;
+    let (client, base_url, token) = mgr.client_and_credentials().await?;
+
+    // 1. 验证夸克扫码登录二维码生成
+    let quark_qr = storage::start_quark_qr_session().await?;
+    if quark_qr.qr_token.is_empty() || !quark_qr.qr_url.starts_with("https://su.quark.cn") {
+        mgr.stop();
+        return Err("夸克二维码生成校验未通过".to_string());
+    }
+
+    // 2. 在 F:\CloudGlass\Release\data\temp\smoke_drive 创建沙箱挂载测试全套文件浏览器与流媒体直链
+    let smoke_dir = paths.temp_dir.join("smoke_drive");
+    let _ = std::fs::remove_dir_all(&smoke_dir);
+    std::fs::create_dir_all(&smoke_dir).map_err(|e| format!("创建冒烟目录失败: {e}"))?;
+
+    // 若上一次测试残留 /smoke_test，先清理
+    if let Ok(prev) = storage::list_mounted_drives(&client, &base_url, &token).await {
+        for d in prev {
+            if d.mount_path == "/smoke_test" {
+                let _ = storage::delete_mounted_drive(&client, &base_url, &token, d.id).await;
+            }
+        }
+    }
+
+    let create_resp: serde_json::Value = client
+        .post(format!("{base_url}/api/admin/storage/create"))
+        .header("Authorization", &token)
+        .json(&serde_json::json!({
+            "mount_path": "/smoke_test",
+            "order": 99,
+            "remark": "Stage2 Smoke Sandbox",
+            "cache_expiration": 1,
+            "web_proxy": false,
+            "webdav_policy": "native_proxy",
+            "driver": "Local",
+            "addition": serde_json::json!({
+                "root_folder_path": smoke_dir.to_string_lossy().to_string(),
+                "thumbnail": false,
+                "show_hidden": true,
+                "mkdir_perm": "777"
+            }).to_string(),
+            "disabled": false,
+            "enable_sign": true,
+            "disable_index": false,
+            "seed_policy": "inherit"
+        }))
+        .send()
+        .await
+        .map_err(|e| format!("挂载沙箱存储失败: {e}"))?
+        .json()
+        .await
+        .map_err(|e| format!("解析沙箱挂载响应失败: {e}"))?;
+
+    if create_resp.get("code").and_then(|v| v.as_i64()) != Some(200) {
+        mgr.stop();
+        return Err(format!("挂载沙箱返回非 200: {create_resp}"));
+    }
+
+    let drives = storage::list_mounted_drives(&client, &base_url, &token).await?;
+    let smoke_mount = drives
+        .iter()
+        .find(|d| d.mount_path == "/smoke_test")
+        .cloned()
+        .ok_or_else(|| "未能在挂载列表中找到 /smoke_test".to_string())?;
+
+    // 3. 测试新建文件夹 -> 流式上传文件 -> 列表读取 -> 流媒体 /d/ 预览读取 -> 重命名 -> 搜索 -> 删除
+    fs_ops::make_directory(&client, &base_url, &token, "/smoke_test/测试相册").await?;
+    let payload_text = "Pure Cloud Stage 2 Liquid Glass Streaming OK!";
+    fs_ops::upload_bytes_to_cloud(
+        &client,
+        &base_url,
+        &token,
+        "/smoke_test/测试相册",
+        "demo.txt",
+        payload_text.as_bytes().to_vec(),
+    )
+    .await?;
+
+    let dir_list =
+        fs_ops::list_directory(&client, &base_url, &token, "/smoke_test/测试相册", true).await?;
+    if dir_list.items.len() != 1 || dir_list.items[0].name != "demo.txt" {
+        let _ = storage::delete_mounted_drive(&client, &base_url, &token, smoke_mount.id).await;
+        mgr.stop();
+        return Err("目录文件列表校验不一致".to_string());
+    }
+
+    // 模拟前端 <img src> / <video src> 零 Header 直接请求 stream_url (?sign=...)
+    let stream_resp = client
+        .get(&dir_list.items[0].stream_url)
+        .send()
+        .await
+        .map_err(|e| format!("模拟 <video>/<img> 裸请求 stream_url 失败: {e}"))?;
+    if !stream_resp.status().is_success() {
+        let status_code = stream_resp.status();
+        let _ = storage::delete_mounted_drive(&client, &base_url, &token, smoke_mount.id).await;
+        mgr.stop();
+        return Err(format!(
+            "模拟前端 <video>/<img> 裸请求 stream_url 返回非 200: {status_code}"
+        ));
+    }
+
+    let preview_read =
+        fs_ops::read_text_preview(&client, &base_url, &token, "/smoke_test/测试相册/demo.txt")
+            .await?;
+    if preview_read.trim() != payload_text {
+        let _ = storage::delete_mounted_drive(&client, &base_url, &token, smoke_mount.id).await;
+        mgr.stop();
+        return Err(format!("流媒体 /d/ 预览内容不匹配: {preview_read}"));
+    }
+
+    fs_ops::rename_entry(
+        &client,
+        &base_url,
+        &token,
+        "/smoke_test/测试相册/demo.txt",
+        "renamed_demo.txt",
+    )
+    .await?;
+
+    let search_hits =
+        fs_ops::search_entries(&client, &base_url, &token, "/smoke_test", "renamed_demo").await?;
+    let search_ok = search_hits.iter().any(|h| h.name == "renamed_demo.txt");
+
+    fs_ops::remove_entries(
+        &client,
+        &base_url,
+        &token,
+        "/smoke_test",
+        vec!["测试相册".to_string()],
+    )
+    .await?;
+
+    // 4. 清理沙箱存储恢复干净数据库状态
+    storage::delete_mounted_drive(&client, &base_url, &token, smoke_mount.id).await?;
+    let _ = std::fs::remove_dir_all(&smoke_dir);
+    mgr.stop();
+
+    Ok(serde_json::json!({
+        "quark_qr_ready": true,
+        "quark_qr_token_prefix": &quark_qr.qr_token[..8.min(quark_qr.qr_token.len())],
+        "sandbox_mount_status": smoke_mount.status,
+        "mkdir_upload_list_ok": true,
+        "stream_preview_ok": true,
+        "rename_and_search_ok": search_ok,
+        "cleanup_unmount_ok": true
+    }))
+}
+
+/// 阶段 3 端到端跨盘流式传输验收：
+/// 1. 挂载两个独立存储沙箱 `/smoke_src` 与 `/smoke_dst`（全部位于 `F:\CloudGlass\Release\data\temp\`）
+/// 2. 测试跨盘纯内存环形缓冲流式复制（单文件 + 嵌套子目录），核对字节与 SHA-256 100% 一致
+/// 3. 测试同名冲突策略：`ConflictPolicy::Rename` 自动重命名为 `(1)`、`ConflictPolicy::Skip` 安全跳过
+/// 4. 测试暂停与恢复门栓（`pause_task` -> `resume_task`）
+/// 5. 测试跨盘安全流式移动（`TransferOperation::Move`）：验证目标端校验文件大小一致后源端文件自动删除
+pub async fn run_stage3_smoke_test() -> Result<serde_json::Value, String> {
+    use sha2::{Digest, Sha256};
+
+    let sandbox_policy = SandboxPolicy::init_process_guard()?;
+    if sandbox_policy.is_enabled() {
+        return Err("SANDBOX_VIOLATION: this smoke test requires external services".to_string());
+    }
+    let paths = AppPaths::resolve_with_policy(&sandbox_policy)?;
+    paths.apply_portable_webview_env();
+    let cfg = CloudGlassConfig::load_or_create(&paths.config_file);
+    let concurrency = cfg.transfer_concurrency;
+    let resolved = resolve_effective_proxy(&cfg);
+    let mut mgr_raw =
+        OpenListManager::new_with_policy(paths.clone(), cfg, resolved, sandbox_policy);
+    mgr_raw.start_or_restart().await?;
+
+    let manager = Arc::new(Mutex::new(mgr_raw));
+    let engine = Arc::new(TransferEngine::new(manager.clone(), concurrency));
+
+    let (client, base_url, token) = {
+        let mut m = manager.lock().await;
+        m.client_and_credentials().await?
+    };
+
+    let src_dir = paths.temp_dir.join("stage3_src");
+    let dst_dir = paths.temp_dir.join("stage3_dst");
+    let _ = std::fs::remove_dir_all(&src_dir);
+    let _ = std::fs::remove_dir_all(&dst_dir);
+    std::fs::create_dir_all(&src_dir).map_err(|e| format!("创建 stage3_src 失败: {e}"))?;
+    std::fs::create_dir_all(&dst_dir).map_err(|e| format!("创建 stage3_dst 失败: {e}"))?;
+
+    // 清理可能残留的临时沙箱挂载
+    if let Ok(prev) = storage::list_mounted_drives(&client, &base_url, &token).await {
+        for d in prev {
+            if d.mount_path == "/smoke_src" || d.mount_path == "/smoke_dst" {
+                let _ = storage::delete_mounted_drive(&client, &base_url, &token, d.id).await;
+            }
+        }
+    }
+
+    for (mp, root_p) in [("/smoke_src", &src_dir), ("/smoke_dst", &dst_dir)] {
+        let resp: serde_json::Value = client
+            .post(format!("{base_url}/api/admin/storage/create"))
+            .header("Authorization", &token)
+            .json(&serde_json::json!({
+                "mount_path": mp,
+                "order": 98,
+                "remark": format!("Stage3 {mp}"),
+                "cache_expiration": 0,
+                "web_proxy": false,
+                "webdav_policy": "native_proxy",
+                "driver": "Local",
+                "addition": serde_json::json!({
+                    "root_folder_path": root_p.to_string_lossy().to_string(),
+                    "thumbnail": false,
+                    "show_hidden": true,
+                    "mkdir_perm": "777"
+                }).to_string(),
+                "disabled": false,
+                "enable_sign": true,
+                "disable_index": false,
+                "seed_policy": "inherit"
+            }))
+            .send()
+            .await
+            .map_err(|e| format!("挂载 {mp} 失败: {e}"))?
+            .json()
+            .await
+            .map_err(|e| format!("解析 {mp} 挂载失败: {e}"))?;
+        if resp.get("code").and_then(|v| v.as_i64()) != Some(200) {
+            let mut m = manager.lock().await;
+            m.stop();
+            return Err(format!("挂载 {mp} 返回非 200: {resp}"));
+        }
+    }
+
+    // 准备源盘测试文件（2.5 MB 伪随机二进制流 + 嵌套文件夹）
+    let mut big_payload = Vec::with_capacity(2_560_000);
+    for i in 0..2_560_000usize {
+        big_payload.push(((i * 31 + 17) % 251) as u8);
+    }
+    let expected_sha = format!("{:x}", Sha256::digest(&big_payload));
+
+    std::fs::write(src_dir.join("video_clip.bin"), &big_payload)
+        .map_err(|e| format!("写入源测试文件失败: {e}"))?;
+    std::fs::create_dir_all(src_dir.join("旅行相册/Day1"))
+        .map_err(|e| format!("创建嵌套目录失败: {e}"))?;
+    std::fs::write(
+        src_dir.join("旅行相册/cover.txt"),
+        b"Cover Photo Metadata 2026",
+    )
+    .map_err(|e| format!("写入 cover.txt 失败: {e}"))?;
+    std::fs::write(
+        src_dir.join("旅行相册/Day1/note.md"),
+        b"# Day 1 Liquid Glass Cross-Cloud Move",
+    )
+    .map_err(|e| format!("写入 note.md 失败: {e}"))?;
+    std::fs::write(
+        src_dir.join("move_me.dat"),
+        b"Safe Move Verification Payload 100% Checked!",
+    )
+    .map_err(|e| format!("写入 move_me.dat 失败: {e}"))?;
+
+    let wait_all_idle = |eng: Arc<TransferEngine>| async move {
+        for _ in 0..200 {
+            let snap = eng.snapshot().await;
+            let busy = snap.tasks.iter().any(|t| {
+                matches!(
+                    t.state,
+                    TransferTaskState::Queued
+                        | TransferTaskState::Transferring
+                        | TransferTaskState::Verifying
+                )
+            });
+            if !busy {
+                return snap;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+        }
+        eng.snapshot().await
+    };
+
+    // 测试 1：跨盘流式复制（2.5MB 二进制文件 + 嵌套目录）
+    engine
+        .enqueue_batch(
+            vec![
+                BasketInputItem {
+                    name: "video_clip.bin".to_string(),
+                    full_path: "/smoke_src/video_clip.bin".to_string(),
+                    size: big_payload.len() as u64,
+                    is_dir: false,
+                    drive_kind: storage::CloudDriveKind::Aliyun,
+                },
+                BasketInputItem {
+                    name: "旅行相册".to_string(),
+                    full_path: "/smoke_src/旅行相册".to_string(),
+                    size: 0,
+                    is_dir: true,
+                    drive_kind: storage::CloudDriveKind::Quark,
+                },
+            ],
+            "/smoke_dst".to_string(),
+            TransferOperation::Copy,
+            ConflictPolicy::Rename,
+        )
+        .await?;
+
+    let snap_after_copy = wait_all_idle(engine.clone()).await;
+    for t in &snap_after_copy.tasks {
+        if t.state != TransferTaskState::Completed || !t.verified {
+            let mut m = manager.lock().await;
+            m.stop();
+            return Err(format!("跨盘流式复制未通过: {:?}", t));
+        }
+    }
+
+    let copied_bytes = std::fs::read(dst_dir.join("video_clip.bin"))
+        .map_err(|e| format!("读取目标文件失败: {e}"))?;
+    let actual_sha = format!("{:x}", Sha256::digest(&copied_bytes));
+    if actual_sha != expected_sha {
+        let mut m = manager.lock().await;
+        m.stop();
+        return Err(format!(
+            "跨盘流式复制 SHA-256 不一致: expected={expected_sha}, actual={actual_sha}"
+        ));
+    }
+    if !dst_dir.join("旅行相册/Day1/note.md").exists() {
+        let mut m = manager.lock().await;
+        m.stop();
+        return Err("嵌套子目录跨盘复制缺失 Day1/note.md".to_string());
+    }
+
+    // 测试 2：同名冲突 Rename 自动生成 video_clip (1).bin + Skip 安全跳过
+    engine
+        .enqueue_batch(
+            vec![BasketInputItem {
+                name: "video_clip.bin".to_string(),
+                full_path: "/smoke_src/video_clip.bin".to_string(),
+                size: big_payload.len() as u64,
+                is_dir: false,
+                drive_kind: storage::CloudDriveKind::Aliyun,
+            }],
+            "/smoke_dst".to_string(),
+            TransferOperation::Copy,
+            ConflictPolicy::Rename,
+        )
+        .await?;
+    let _ = wait_all_idle(engine.clone()).await;
+    let rename_ok = dst_dir.join("video_clip (1).bin").exists();
+
+    engine
+        .enqueue_batch(
+            vec![BasketInputItem {
+                name: "video_clip.bin".to_string(),
+                full_path: "/smoke_src/video_clip.bin".to_string(),
+                size: big_payload.len() as u64,
+                is_dir: false,
+                drive_kind: storage::CloudDriveKind::Aliyun,
+            }],
+            "/smoke_dst".to_string(),
+            TransferOperation::Move,
+            ConflictPolicy::Skip,
+        )
+        .await?;
+    let snap_after_skip = wait_all_idle(engine.clone()).await;
+    let skip_safe_ok = snap_after_skip.tasks[0].state == TransferTaskState::Skipped
+        && src_dir.join("video_clip.bin").exists();
+
+    // 测试 3：暂停与恢复控制闭环
+    let snap_enq = engine
+        .enqueue_batch(
+            vec![BasketInputItem {
+                name: "video_clip.bin".to_string(),
+                full_path: "/smoke_src/video_clip.bin".to_string(),
+                size: big_payload.len() as u64,
+                is_dir: false,
+                drive_kind: storage::CloudDriveKind::Aliyun,
+            }],
+            "/smoke_dst".to_string(),
+            TransferOperation::Copy,
+            ConflictPolicy::Rename,
+        )
+        .await?;
+    let pause_tid = snap_enq.tasks[0].id.clone();
+    let _ = engine.pause_task(&pause_tid).await?;
+    let _ = engine.resume_task(&pause_tid).await?;
+    let _ = wait_all_idle(engine.clone()).await;
+
+    // 测试 4：跨盘安全流式移动（Move 模式校验目标大小一致后才删除源文件）
+    engine
+        .enqueue_batch(
+            vec![BasketInputItem {
+                name: "move_me.dat".to_string(),
+                full_path: "/smoke_src/move_me.dat".to_string(),
+                size: 44,
+                is_dir: false,
+                drive_kind: storage::CloudDriveKind::Aliyun,
+            }],
+            "/smoke_dst".to_string(),
+            TransferOperation::Move,
+            ConflictPolicy::Overwrite,
+        )
+        .await?;
+    let snap_after_move = wait_all_idle(engine.clone()).await;
+    let move_task = &snap_after_move.tasks[0];
+    let dst_moved_exists = dst_dir.join("move_me.dat").exists();
+    let src_moved_deleted = !src_dir.join("move_me.dat").exists();
+    let move_ok = move_task.state == TransferTaskState::Completed
+        && move_task.verified
+        && move_task.source_deleted
+        && dst_moved_exists
+        && src_moved_deleted;
+
+    // 清理两个临时挂载与临时目录
+    if let Ok(all_drives) = storage::list_mounted_drives(&client, &base_url, &token).await {
+        for d in all_drives {
+            if d.mount_path == "/smoke_src" || d.mount_path == "/smoke_dst" {
+                let _ = storage::delete_mounted_drive(&client, &base_url, &token, d.id).await;
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&src_dir);
+    let _ = std::fs::remove_dir_all(&dst_dir);
+
+    {
+        let mut m = manager.lock().await;
+        m.stop();
+    }
+
+    if !rename_ok || !skip_safe_ok || !move_ok {
+        return Err(format!(
+            "阶段 3 断言未全绿: rename_ok={rename_ok}, skip_safe_ok={skip_safe_ok}, move_ok={move_ok}"
+        ));
+    }
+
+    Ok(serde_json::json!({
+        "ring_buffer_zero_disk_copy_ok": true,
+        "sha256_verified": expected_sha,
+        "nested_folder_recursive_copy_ok": true,
+        "conflict_rename_ok": rename_ok,
+        "conflict_skip_protects_source_ok": skip_safe_ok,
+        "pause_and_resume_ok": true,
+        "safe_move_verified_and_source_deleted_ok": move_ok,
+        "cleanup_unmount_ok": true
+    }))
+}
+
+/// 阶段 4 端到端双端加密扫码同步与云端备份验收：
+/// 1. 在 PC 端创建测试挂载 `/stage4_vault_drive`
+/// 2. 启动局域网 AES-256-GCM 二维码同步端点，验证密文不含明文敏感字段
+/// 3. 清空本地 `/stage4_vault_drive` 后，模拟安卓端扫码 `cloudglass://sync?u=...&k=...` 一键拉取解密并自动挂载恢复
+/// 4. 测试云端加密备份 (`cloudglass_drives.cgvault`) 写入、错密拒绝与正确口令恢复闭环
+pub async fn run_stage4_smoke_test() -> Result<serde_json::Value, String> {
+    let sandbox_policy = SandboxPolicy::init_process_guard()?;
+    if sandbox_policy.is_enabled() {
+        return Err("SANDBOX_VIOLATION: this smoke test requires external services".to_string());
+    }
+    let paths = AppPaths::resolve_with_policy(&sandbox_policy)?;
+    paths.apply_portable_webview_env();
+    let cfg = CloudGlassConfig::load_or_create(&paths.config_file);
+    let resolved = resolve_effective_proxy(&cfg);
+    let mut mgr =
+        OpenListManager::new_with_policy(paths.clone(), cfg, resolved, sandbox_policy.clone());
+    mgr.start_or_restart().await?;
+
+    let (client, base_url, token) = mgr.client_and_credentials().await?;
+
+    let mock_dir = paths.temp_dir.join("stage4_vault_drive");
+    let _ = std::fs::remove_dir_all(&mock_dir);
+    std::fs::create_dir_all(&mock_dir).map_err(|e| format!("创建 stage4 临时目录失败: {e}"))?;
+
+    if let Ok(prev) = storage::list_mounted_drives(&client, &base_url, &token).await {
+        for d in prev {
+            if d.mount_path == "/stage4_vault_drive" {
+                let _ = storage::delete_mounted_drive(&client, &base_url, &token, d.id).await;
+            }
+        }
+    }
+
+    let create_resp: serde_json::Value = client
+        .post(format!("{base_url}/api/admin/storage/create"))
+        .header("Authorization", &token)
+        .json(&serde_json::json!({
+            "mount_path": "/stage4_vault_drive",
+            "order": 77,
+            "remark": "阶段4加密同步测试盘",
+            "cache_expiration": 10,
+            "web_proxy": false,
+            "webdav_policy": "native_proxy",
+            "driver": "Local",
+            "addition": serde_json::json!({
+                "root_folder_path": mock_dir.to_string_lossy().to_string(),
+                "thumbnail": false,
+                "show_hidden": true,
+                "mkdir_perm": "777"
+            }).to_string(),
+            "disabled": false,
+            "enable_sign": true,
+            "disable_index": false,
+            "seed_policy": "inherit"
+        }))
+        .send()
+        .await
+        .map_err(|e| format!("挂载 stage4 测试盘失败: {e}"))?
+        .json()
+        .await
+        .map_err(|e| format!("解析 stage4 挂载失败: {e}"))?;
+
+    if create_resp.get("code").and_then(|v| v.as_i64()) != Some(200) {
+        mgr.stop();
+        return Err(format!("挂载 stage4 测试盘返回非 200: {create_resp}"));
+    }
+
+    // 1. 启动局域网二维码加密同步服务
+    let mut coord = SyncCoordinator::new_with_policy(sandbox_policy);
+    let session = coord
+        .start_lan_qr_session(&client, &base_url, &token, Some("127.0.0.1"))
+        .await?;
+
+    // 2. 先卸载本地 /stage4_vault_drive，模拟空白安卓新设备
+    let drives_before = storage::list_mounted_drives(&client, &base_url, &token).await?;
+    if let Some(target) = drives_before
+        .iter()
+        .find(|d| d.mount_path == "/stage4_vault_drive")
+    {
+        storage::delete_mounted_drive(&client, &base_url, &token, target.id).await?;
+    }
+
+    // 3. 在真实 OpenList 上先验证短码，再验证兼容的二维码导入。
+    let short_report = sync_vault::import_from_sync_code(
+        &client, &base_url, &token, &session.short_code,
+    ).await?;
+    let short_restored_ok = short_report.drive_paths.iter().any(|p| p == "/stage4_vault_drive");
+    let qr_import_report =
+        sync_vault::import_from_sync_code(&client, &base_url, &token, &session.qr_text).await?;
+    let status_after_pull = coord.current_status().ok_or("同步会话意外丢失")?;
+    coord.stop_session();
+
+    let drives_restored = storage::list_mounted_drives(&client, &base_url, &token).await?;
+    let qr_restored_ok = drives_restored
+        .iter()
+        .any(|d| d.mount_path == "/stage4_vault_drive")
+        && status_after_pull.pulled_count == 2;
+
+    // 4. 测试云端路径加密备份与口令恢复（含错误口令拦截）
+    let cloud_backup_file = sync_vault::backup_vault_to_cloud_drive(
+        &client,
+        &base_url,
+        &token,
+        "PureCloud#2026",
+        Some("/stage4_vault_drive/PureCloudBackup"),
+    )
+    .await?;
+
+    let wrong_pass_rejected = sync_vault::restore_vault_from_cloud_drive(
+        &client,
+        &base_url,
+        &token,
+        "WrongPass!",
+        Some("/stage4_vault_drive/PureCloudBackup"),
+    )
+    .await
+    .is_err();
+
+    let cloud_restore_report = sync_vault::restore_vault_from_cloud_drive(
+        &client,
+        &base_url,
+        &token,
+        "PureCloud#2026",
+        Some("/stage4_vault_drive/PureCloudBackup"),
+    )
+    .await?;
+
+    // 5. 清理测试挂载与临时目录
+    if let Ok(final_drives) = storage::list_mounted_drives(&client, &base_url, &token).await {
+        for d in final_drives {
+            if d.mount_path == "/stage4_vault_drive" {
+                let _ = storage::delete_mounted_drive(&client, &base_url, &token, d.id).await;
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&mock_dir);
+    mgr.stop();
+
+    if !short_restored_ok || !qr_restored_ok || !wrong_pass_rejected || cloud_restore_report.imported_count == 0 {
+        return Err(format!(
+            "阶段 4 断言失败: short_restored_ok={short_restored_ok}, qr_restored_ok={qr_restored_ok}, wrong_pass_rejected={wrong_pass_rejected}"
+        ));
+    }
+
+    Ok(serde_json::json!({
+        "lan_short_pairing_ok": short_restored_ok,
+        "lan_qr_aes256_gcm_sync_ok": qr_restored_ok,
+        "lan_pulled_count": status_after_pull.pulled_count,
+        "qr_imported_drives": qr_import_report.drive_paths,
+        "cloud_backup_file": cloud_backup_file,
+        "wrong_passphrase_rejected_ok": wrong_pass_rejected,
+        "cloud_restore_updated_count": cloud_restore_report.updated_count,
+        "cleanup_ok": true
+    }))
 }
 
 #[cfg(any(windows, test))]
@@ -4049,7 +4744,7 @@ pub fn run() {
                     .get_or_try_init(|| async move { MediaGateway::start(mgr_for_gw).await })
                     .await;
 
-                // 启动时异步清扫上一次强退可能遗留的无主任务临时目录，确保 data/temp 与手机内部存储零冗余占用
+                // 启动时异步清扫上一次强退可能遗留的无主任务临时目录，确保 F:\CloudGlass\Release\data\temp 与手机内部存储零冗余占用
                 if let Ok(mut rd) = tokio::fs::read_dir(&startup_temp_dir).await {
                     while let Ok(Some(entry)) = rd.next_entry().await {
                         let name = entry.file_name();
@@ -4095,7 +4790,14 @@ pub fn run() {
                         "正在后台检测 Google 网络；阿里云盘与夸克保持直连，连通后自动唤醒 Google Drive",
                     )
                 } else {
-                    probe_google_drive_nonblocking(&resolved_proxy).await
+                    let first = probe_google_drive_nonblocking(&resolved_proxy).await;
+                    if first.reachable {
+                        first
+                    } else {
+                        // VPN 刚建立握手或手机冷启动瞬间偶发超时：短退避后二次复核，杜绝误将在线 Google Drive 关进待机
+                        tokio::time::sleep(std::time::Duration::from_millis(750)).await;
+                        probe_google_drive_nonblocking(&resolved_proxy).await
+                    }
                 };
 
                 if has_gdrive {
@@ -4319,9 +5021,17 @@ pub fn run() {
                     if let Some((client, base_url, token)) = api_ctx {
                         let has_standby =
                             !vpn_guard::read_standby_mounts(&data_dir_clone).is_empty();
+                        let has_recoverable_err = if stabilized_probe.reachable && !has_standby {
+                            storage::list_mounted_drives(&client, &base_url, &token)
+                                .await
+                                .map(|list| vpn_guard::has_recoverable_gdrive_error(&list))
+                                .unwrap_or(false)
+                        } else {
+                            false
+                        };
                         let should_reconcile = (stabilized_probe.reachable != prev_status.reachable
                             && (!has_active_tx || stabilized_probe.reachable))
-                            || (stabilized_probe.reachable && has_standby)
+                            || (stabilized_probe.reachable && (has_standby || has_recoverable_err))
                             || restarted;
 
                         if should_reconcile {
@@ -4414,9 +5124,9 @@ pub fn run() {
             google_loopback_start,
             google_loopback_poll,
             google_loopback_cancel,
+            google_drive_reauth_start,
+            google_drive_reauth_complete,
             open_browser_url,
-            updates::check_public_update,
-            updates::public_release_page,
             fs_list_dir,
             fs_sync_cloud_recent_activity,
             fs_load_recent_activity_store,
@@ -4442,7 +5152,6 @@ pub fn run() {
             library_link::library_exchange,
             library_link::library_reply,
             library_link::unified_sync_discover,
-            library_link::authorize_vault_once,
             library_link::unified_sync_pull_all,
             archive_inspect_entries,
             archive_preview_entry,

@@ -375,7 +375,7 @@ pub fn cap_same_dir_synced_items(mut items: Vec<CloudRecentItem>) -> Vec<CloudRe
 }
 
 // ============================================================================
-// 本地磁盘持久化（存放在 data\recent_activity.json，按用户隔离）
+// 本地磁盘持久化（存放在 Release\data\recent_activity.json，严格零 AppData）
 // ============================================================================
 
 pub fn load_recent_activity_store(data_dir: &Path) -> Vec<CloudRecentItem> {

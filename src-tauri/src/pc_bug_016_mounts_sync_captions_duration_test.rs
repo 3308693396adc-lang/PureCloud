@@ -942,7 +942,13 @@ async fn test_pc_bug_016_ts_to_faststart_mp4_remux_and_head_tail_duration_probe(
     assert!((probed_fmp4 - 12.5).abs() < 0.05);
 
     // 生成真实 H.264/AAC HLS 样本。FFmpeg 缺失会让媒体回归明确失败。
-    let bundled = std::env::var_os("PURECLOUD_TEST_FFMPEG_DIR").map(PathBuf::from);
+    let bin_candidates = [
+        PathBuf::from(r"F:\Pure series\PureCloud\Release\data\bin"),
+        PathBuf::from(r"F:\AI_Workspace\Projects\Pure series\PureCloud\Release\data\bin"),
+    ];
+    let bundled = bin_candidates
+        .into_iter()
+        .find(|d| d.join("ffmpeg.exe").is_file() && d.join("ffprobe.exe").is_file());
     let ffmpeg = bundled.as_ref().map_or_else(|| PathBuf::from("ffmpeg"), |d| d.join("ffmpeg.exe"));
     let ffprobe = bundled.map_or_else(|| PathBuf::from("ffprobe"), |d| d.join("ffprobe.exe"));
 

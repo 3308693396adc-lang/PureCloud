@@ -868,7 +868,7 @@ describe("PC-BUG-002 真实浏览器端到端回归测试", () => {
 
         const rowCount = document.querySelectorAll('[data-testid^="batch-row-cred-"]').length;
         setInput('[data-testid="batch-gdrive-client-id"]', "cid-shared.apps.googleusercontent.com");
-        setInput('[data-testid="batch-gdrive-client-secret"]', "GOCSPX-shared-secret");
+        setInput('[data-testid="batch-gdrive-client-secret"]', "fixture-shared-client-secret");
 
         setInput('[data-testid="batch-row-remark-0"]', "谷歌主力盘");
         setInput('[data-testid="batch-row-cred-0"]', "1//0refresh_token_account_1");

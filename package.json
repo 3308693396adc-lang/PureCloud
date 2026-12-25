@@ -1,9 +1,8 @@
 {
   "name": "purecloud",
   "private": true,
-  "version": "1.0.2",
-  "description": "PureCloud 跨网盘管理客户端（Windows 和 Android，开源）",
-  "license": "AGPL-3.0-only",
+  "version": "1.0.3",
+  "description": "Pure Cloud 液态玻璃跨网盘管理客户端 (Windows + Android)",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -11,7 +10,7 @@
     "build": "tsc && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
-    "check:release": "python -B scripts/release.py check"
+    "fetch:openlist": "powershell -ExecutionPolicy Bypass -File ./scripts/fetch-openlist.ps1"
   },
   "dependencies": {
     "@lingo-reader/mobi-parser": "0.4.7",

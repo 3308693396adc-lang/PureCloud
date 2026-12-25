@@ -1,10 +1,57 @@
-use crate::storage::{list_mounted_drives, toggle_mounted_drive, CloudDriveKind};
+use crate::storage::{
+    is_storage_auth_expired_status, list_mounted_drives, toggle_mounted_drive, CloudDriveKind,
+    MountedDriveSummary,
+};
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::{Mutex as StdMutex, OnceLock};
+use std::time::{Duration, Instant};
 
 const STANDBY_FILENAME: &str = "gdrive_vpn_standby.json";
+const AUTO_HEAL_COOLDOWN: Duration = Duration::from_secs(30);
+
+fn auto_heal_cooldown_map() -> &'static StdMutex<HashMap<String, Instant>> {
+    static MAP: OnceLock<StdMutex<HashMap<String, Instant>>> = OnceLock::new();
+    MAP.get_or_init(|| StdMutex::new(HashMap::new()))
+}
+
+/// 判断启用中的 Google Drive 是否处于可自动热重连的网络/代理瞬断异常态（排除 `invalid_grant` 等鉴权过期）
+pub fn is_recoverable_network_storage_error(status: &str, disabled: bool) -> bool {
+    if disabled {
+        return false;
+    }
+    let trimmed = status.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("work") {
+        return false;
+    }
+    !is_storage_auth_expired_status(trimmed, false)
+}
+
+/// 检查挂载列表中是否存在因网络瞬断卡在非 `work` 态、可自动热重连自愈的 Google Drive
+pub fn has_recoverable_gdrive_error(drives: &[MountedDriveSummary]) -> bool {
+    drives
+        .iter()
+        .any(|d| d.kind == CloudDriveKind::Gdrive && is_recoverable_network_storage_error(&d.status, d.disabled))
+}
+
+fn should_attempt_auto_heal(mount_path: &str, cooldown: Duration) -> bool {
+    if cooldown.is_zero() {
+        return true;
+    }
+    let key = mount_path.trim().to_ascii_lowercase();
+    let Ok(mut guard) = auto_heal_cooldown_map().lock() else {
+        return true;
+    };
+    if let Some(last) = guard.get(&key) {
+        if last.elapsed() < cooldown {
+            return false;
+        }
+    }
+    guard.insert(key, Instant::now());
+    true
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 struct StandbyStateFile {
@@ -201,8 +248,10 @@ pub fn prepare_sqlite_before_openlist_spawn(data_dir: &Path, gdrive_reachable: b
 }
 
 /// OpenList 运行期间动态热协调 Google Drive 状态（无需重启 OpenList 进程）：
-/// - 当检测到用户开启 VPN (`gdrive_reachable == true`)：自动调用 `/api/admin/storage/enable` 热唤醒待机中的 `/gdrive`；
-/// - 当检测到用户关闭 VPN (`gdrive_reachable == false`)：自动将运行中的 `/gdrive` 切入待机保护，防止阻塞 `/` 目录浏览。
+/// - 当检测到用户开启 VPN (`gdrive_reachable == true`)：
+///   1. 自动调用 `/api/admin/storage/enable` 热唤醒待机中的 `/gdrive*`；
+///   2. 自动热重连（`disable -> enable`）因启动/切节点瞬断卡在非 `work` 网络异常态的 Google Drive（跳过 `invalid_grant` 鉴权过期，并带冷却防抖）；
+/// - 当检测到用户关闭 VPN (`gdrive_reachable == false`)：自动将运行中的 `/gdrive*` 切入待机保护，防止阻塞 `/` 目录浏览。
 /// 返回 `true` 表示存储启用状态发生了变更。
 pub async fn reconcile_runtime_gdrive_state(
     client: &reqwest::Client,
@@ -210,6 +259,25 @@ pub async fn reconcile_runtime_gdrive_state(
     token: &str,
     data_dir: &Path,
     gdrive_reachable: bool,
+) -> bool {
+    reconcile_runtime_gdrive_state_with_cooldown(
+        client,
+        base_url,
+        token,
+        data_dir,
+        gdrive_reachable,
+        AUTO_HEAL_COOLDOWN,
+    )
+    .await
+}
+
+pub(crate) async fn reconcile_runtime_gdrive_state_with_cooldown(
+    client: &reqwest::Client,
+    base_url: &str,
+    token: &str,
+    data_dir: &Path,
+    gdrive_reachable: bool,
+    heal_cooldown: Duration,
 ) -> bool {
     let Ok(drives) = list_mounted_drives(client, base_url, token).await else {
         return false;
@@ -219,16 +287,16 @@ pub async fn reconcile_runtime_gdrive_state(
 
     if gdrive_reachable {
         let standby = read_standby_mounts(data_dir);
-        if standby.is_empty() {
-            return false;
-        }
         let mut woke_mounts = Vec::new();
         for d in &drives {
+            if d.kind != CloudDriveKind::Gdrive {
+                continue;
+            }
             let in_standby = standby
                 .iter()
                 .any(|m| m.eq_ignore_ascii_case(&d.mount_path))
                 || d.status.contains("待机保护");
-            if d.kind == CloudDriveKind::Gdrive && in_standby {
+            if in_standby {
                 if d.disabled {
                     if toggle_mounted_drive(client, base_url, token, d.id, true)
                         .await
@@ -239,6 +307,20 @@ pub async fn reconcile_runtime_gdrive_state(
                     }
                 } else {
                     woke_mounts.push(d.mount_path.clone());
+                }
+                continue;
+            }
+
+            // 自动热重连自愈：启用中但因冷启动/切节点网络超时卡在非 work 态（排除 invalid_grant 等鉴权失效）
+            if is_recoverable_network_storage_error(&d.status, d.disabled)
+                && should_attempt_auto_heal(&d.mount_path, heal_cooldown)
+            {
+                let _ = toggle_mounted_drive(client, base_url, token, d.id, false).await;
+                if toggle_mounted_drive(client, base_url, token, d.id, true)
+                    .await
+                    .is_ok()
+                {
+                    changed = true;
                 }
             }
         }
@@ -332,6 +414,166 @@ mod tests {
             assert_eq!(gd_dis, 0);
             assert_eq!(comp_dis, 1);
         }
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_pc_bug_034_runtime_reconcile_auto_heals_network_error_without_touching_invalid_grant() {
+        use std::sync::Arc;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+        use tokio::sync::Mutex;
+
+        assert!(is_recoverable_network_storage_error(
+            "Post https://www.googleapis.com/oauth2/v4/token: dial tcp: i/o timeout",
+            false
+        ));
+        assert!(!is_recoverable_network_storage_error("invalid_grant", false));
+        assert!(!is_recoverable_network_storage_error("work", false));
+        assert!(!is_recoverable_network_storage_error("timeout", true));
+
+        let temp_dir = std::env::temp_dir().join(format!(
+            "cg_vpn_guard_heal_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        add_standby_mounts(&temp_dir, &["/gdrive_standby".to_string()]);
+
+        struct MockOpenList {
+            records: Vec<serde_json::Value>,
+            calls: Vec<String>,
+        }
+
+        let state = Arc::new(Mutex::new(MockOpenList {
+            records: vec![
+                serde_json::json!({
+                    "id": 101,
+                    "mount_path": "/gdrive_net_err",
+                    "driver": "GoogleDrive",
+                    "remark": "网络瞬断盘",
+                    "status": "Post https://www.googleapis.com/oauth2/v4/token: dial tcp 142.250.0.1:443: i/o timeout",
+                    "disabled": false,
+                    "order": 1,
+                    "modified": ""
+                }),
+                serde_json::json!({
+                    "id": 102,
+                    "mount_path": "/gdrive_expired",
+                    "driver": "GoogleDrive",
+                    "remark": "令牌失效盘",
+                    "status": "invalid_grant",
+                    "disabled": false,
+                    "order": 2,
+                    "modified": ""
+                }),
+                serde_json::json!({
+                    "id": 103,
+                    "mount_path": "/gdrive_standby",
+                    "driver": "GoogleDrive",
+                    "remark": "待机保护盘",
+                    "status": "未开启 VPN · 待机保护中",
+                    "disabled": true,
+                    "order": 3,
+                    "modified": ""
+                }),
+            ],
+            calls: vec![],
+        }));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv_state = state.clone();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let st = srv_state.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let path = req
+                        .lines()
+                        .next()
+                        .and_then(|l| l.split_whitespace().nth(1))
+                        .unwrap_or("/");
+                    let resp_json = {
+                        let mut g = st.lock().await;
+                        if path.starts_with("/api/admin/storage/list") {
+                            serde_json::json!({
+                                "code": 200,
+                                "message": "success",
+                                "data": { "content": g.records.clone() }
+                            })
+                        } else if path.starts_with("/api/admin/storage/disable") {
+                            let id: i64 = path
+                                .split("id=")
+                                .nth(1)
+                                .and_then(|s| s.parse().ok())
+                                .unwrap_or(0);
+                            g.calls.push(format!("disable:{id}"));
+                            if let Some(rec) = g
+                                .records
+                                .iter_mut()
+                                .find(|r| r.get("id").and_then(|v| v.as_i64()) == Some(id))
+                            {
+                                rec["disabled"] = serde_json::json!(true);
+                            }
+                            serde_json::json!({ "code": 200, "message": "success", "data": null })
+                        } else if path.starts_with("/api/admin/storage/enable") {
+                            let id: i64 = path
+                                .split("id=")
+                                .nth(1)
+                                .and_then(|s| s.parse().ok())
+                                .unwrap_or(0);
+                            g.calls.push(format!("enable:{id}"));
+                            if let Some(rec) = g
+                                .records
+                                .iter_mut()
+                                .find(|r| r.get("id").and_then(|v| v.as_i64()) == Some(id))
+                            {
+                                rec["disabled"] = serde_json::json!(false);
+                                rec["status"] = serde_json::json!("work");
+                            }
+                            serde_json::json!({ "code": 200, "message": "success", "data": null })
+                        } else {
+                            serde_json::json!({ "code": 404, "message": "not found" })
+                        }
+                    };
+                    let bytes = serde_json::to_vec(&resp_json).unwrap();
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        bytes.len()
+                    );
+                    let _ = sock.write_all(header.as_bytes()).await;
+                    let _ = sock.write_all(&bytes).await;
+                });
+            }
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let base_url = format!("http://{addr}");
+
+        let changed = reconcile_runtime_gdrive_state_with_cooldown(
+            &client,
+            &base_url,
+            "tk",
+            &temp_dir,
+            true,
+            Duration::ZERO,
+        )
+        .await;
+        assert!(changed);
+        assert!(read_standby_mounts(&temp_dir).is_empty());
+
+        let g = state.lock().await;
+        assert_eq!(g.calls, vec!["disable:101", "enable:101", "enable:103"]);
+        assert_eq!(g.records[0]["status"].as_str(), Some("work"));
+        assert_eq!(g.records[1]["status"].as_str(), Some("invalid_grant"));
+        assert_eq!(g.records[2]["status"].as_str(), Some("work"));
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

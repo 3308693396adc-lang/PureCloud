@@ -2736,7 +2736,7 @@ fn should_wake_standby_for_path(clean_dst: &str, standby_mounts: &[String]) -> b
         Ok(Some((final_dst_path, exact_size)))
     }
 
-    /// 将 `data\temp` 下的临时媒体文件高速流式分块上传至目标网盘 + 远端大小强校验（零全量读入内存）
+    /// 将 `Release\data\temp` 下的临时媒体文件高速流式分块上传至目标网盘 + 远端大小强校验（零全量读入内存）
     /// - 目标为 `/gdrive` 时：优先走 Rust 原生 HTTP/1.1 16MB 直传 + 会话级原地续传通道（破除 Go H2 16KB 窗口 19.6KB/s 锁死）；
     /// - 目标为 `/quark` / `/aliyun` 时：走 16MB 大缓冲国内直连流通道。
     #[allow(clippy::too_many_arguments)]

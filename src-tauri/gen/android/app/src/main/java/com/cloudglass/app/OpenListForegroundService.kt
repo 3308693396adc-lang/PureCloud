@@ -67,6 +67,10 @@ class OpenListForegroundService : Service() {
     private var oauthWakeLock: PowerManager.WakeLock? = null
     @Volatile
     private var emptyProxyGlitchCount: Int = 0
+    @Volatile
+    private var appliedProxyUrl: String? = null
+    @Volatile
+    private var proxyChangeConfirmCount: Int = 0
 
     @androidx.annotation.Keep
     private external fun nativePrepareOpenListDb(dataDir: String): Boolean
@@ -147,6 +151,7 @@ class OpenListForegroundService : Service() {
                 try {
                     val proc = openlistProcess
                     if (proc == null || !isProcessAliveCompat(proc)) {
+                        proxyChangeConfirmCount = 0
                         spawnOpenListProcess()
                     } else {
                         // 实时刷新系统代理与原生 VPN TUN 标记文件供 Rust 侧零延迟读取（同步双写 filesDir 与 dataDir）
@@ -155,6 +160,18 @@ class OpenListForegroundService : Service() {
                         for (sharedDir in YoutubeChallengeSolverServer.resolveSharedOpenListDirs(applicationContext, dataDir)) {
                             AndroidVpnState.refresh(this, sharedDir)
                             syncAndroidProxyMarker(sharedDir, detectedProxy)
+                        }
+                        // 若系统 HTTP 代理地址稳定变更（连续 2 轮确认），热重启 OpenList 使 GoogleDrive 立即使用新代理出口
+                        val proxyChanged = (detectedProxy ?: "") != (appliedProxyUrl ?: "")
+                        if (proxyChanged && oauthWakeLock?.isHeld != true) {
+                            proxyChangeConfirmCount += 1
+                            if (proxyChangeConfirmCount >= 2) {
+                                proxyChangeConfirmCount = 0
+                                Log.i(TAG, "检测到系统 HTTP 代理稳定切换 (${appliedProxyUrl ?: "DIRECT"} -> ${detectedProxy ?: "DIRECT"})，正在热重载 OpenList")
+                                restartOpenListSubprocessOnly()
+                            }
+                        } else {
+                            proxyChangeConfirmCount = 0
                         }
                     }
                     Thread.sleep(4000L)
@@ -264,6 +281,7 @@ class OpenListForegroundService : Service() {
 
         Log.i(TAG, "正在启动 Android OpenList 内核: ${binFile.absolutePath}, proxy=${detectedProxy ?: "DIRECT/TUN"}")
         val proc = pb.start()
+        appliedProxyUrl = detectedProxy
         openlistProcess = proc
 
         // 异步排空标准输出防止管道阻塞
@@ -601,6 +619,24 @@ class OpenListForegroundService : Service() {
             }
         } catch (_: Throwable) {
         }
+    }
+
+    private fun restartOpenListSubprocessOnly() {
+        val proc = openlistProcess
+        openlistProcess = null
+        if (proc != null) {
+            try {
+                proc.destroy()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    if (!proc.waitFor(1500, TimeUnit.MILLISECONDS)) {
+                        proc.destroyForcibly()
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "热重启前终止旧 OpenList 进程异常: ${e.message}")
+            }
+        }
+        spawnOpenListProcess()
     }
 
     private fun stopOpenListCleanly() {

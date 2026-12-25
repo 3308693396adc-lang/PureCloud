@@ -1,6 +1,3 @@
-import thirdPartyText from "../../../LICENSES/THIRD-PARTY.txt?raw";
-import licenseText from "../../../LICENSE?raw";
-import { UpdateSettings } from "../PublicUpdates";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AnimatePresence, motion } from "framer-motion";
@@ -25,7 +22,6 @@ import {
 import {
   DRIVE_META,
   isCoreDriveBrand,
-  SPRING_SHEET_ELASTIC,
   type ConflictPolicy,
   type MountedDriveSummary,
 } from "../../types/cloud";
@@ -195,13 +191,14 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
       {isOpen && (
         <div
           key="settings-modal"
-          className="cg-safe-modal-frame pointer-events-none fixed inset-0 z-50 flex items-end justify-center sm:items-center"
+          data-testid="settings-modal-root"
+          className="cg-safe-modal-frame isolate pointer-events-none fixed inset-0 z-50 flex items-end justify-center sm:items-center"
         >
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1, pointerEvents: "auto" }}
             exit={{ opacity: 0, pointerEvents: "none" }}
-            transition={{ duration: 0.18 }}
+            transition={{ duration: 0.14 }}
             onClick={() => {
               triggerHaptic("light");
               handleClose();
@@ -211,12 +208,9 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 
           <DesktopWindowControls floating />
 
-          <motion.div
-            initial={{ opacity: 0, y: 24 }}
-            animate={{ opacity: 1, y: 0, pointerEvents: "auto" }}
-            exit={{ opacity: 0, y: 16, pointerEvents: "none" }}
-            transition={SPRING_SHEET_ELASTIC}
-            className="liquid-glass-elevated cg-gpu-layer cg-text relative z-10 flex h-[92%] max-h-full w-full max-w-4xl flex-col overflow-hidden rounded-t-[28px] pb-[var(--cg-safe-bottom,0px)] sm:h-[min(86vh,700px)] sm:flex-row sm:rounded-[26px] sm:pb-0"
+          <div
+            data-testid="settings-modal-sheet"
+            className="liquid-glass-elevated cg-settings-sheet cg-settings-sheet-enter cg-text pointer-events-auto relative z-10 flex h-[92%] max-h-full w-full max-w-4xl flex-col overflow-hidden rounded-t-[28px] pb-[var(--cg-safe-bottom,0px)] sm:h-[min(86vh,700px)] sm:flex-row sm:rounded-[26px] sm:pb-0"
           >
             <SettingsModalContent
               controlledOpen={props.open}
@@ -238,7 +232,7 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
               onDevicesChanged={props.onDevicesChanged}
               onToast={props.onToast}
             />
-          </motion.div>
+          </div>
         </div>
       )}
     </AnimatePresence>
@@ -274,6 +268,7 @@ const SettingsModalContent = memo(function SettingsModalContent({
   const effectiveOpen = controlledOpen ?? storeOpen;
   const themeMode = useThemeMode();
   const [section, setSection] = useState<SettingsSection>(initialSection);
+  const [hasSwitchedSection, setHasSwitchedSection] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
   const [showCustomColor, setShowCustomColor] = useState(false);
   const [showNetworkAdvanced, setShowNetworkAdvanced] = useState(false);
@@ -284,7 +279,6 @@ const SettingsModalContent = memo(function SettingsModalContent({
   useEffect(() => {
     setSection(initialSection);
   }, [initialSection]);
-  const [bodyReady, setBodyReady] = useState(false);
   const [proxyMode, setProxyMode] = useState<ProxyMode>("auto");
   const [manualProxy, setManualProxy] = useState("");
   const [hexDraft, setHexDraft] = useState(inkColor || getCachedInkColor());
@@ -326,12 +320,31 @@ const SettingsModalContent = memo(function SettingsModalContent({
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const loadedToolchainRef = useRef(false);
 
-  // 首帧优先：先以纯 GPU 动画弹出外壳骨架，下一帧再挂载表单内容
-  useEffect(() => {
-    const raf = window.requestAnimationFrame(() => {
-      setBodyReady(true);
-    });
-    return () => window.cancelAnimationFrame(raf);
+  const handleDriveMounted = useCallback(
+    (mounted: MountedDriveSummary) => {
+      onMountedDrive?.(mounted);
+    },
+    [onMountedDrive]
+  );
+
+  const handleDriveListChanged = useCallback(
+    (next: MountedDriveSummary[]) => {
+      setMountedDrives(next);
+      onDrivesChanged?.(next);
+    },
+    [onDrivesChanged]
+  );
+
+  const handleDriveRefreshProbe = useCallback(async () => {
+    if (onRefreshProbe) {
+      await onRefreshProbe();
+    }
+  }, [onRefreshProbe]);
+
+  const handleSelectSection = useCallback((nextSection: SettingsSection) => {
+    triggerHaptic("light");
+    setHasSwitchedSection(true);
+    setSection(nextSection);
   }, []);
 
   useEffect(() => {
@@ -557,7 +570,7 @@ const SettingsModalContent = memo(function SettingsModalContent({
       />
 
       {/* ==================== 左侧分类栏 (sm+) ==================== */}
-      <aside className="cg-divider cg-panel-sidebar hidden w-[184px] shrink-0 flex-col border-r p-4 sm:flex">
+      <aside className="cg-divider cg-panel-sidebar cg-settings-sidebar hidden w-[184px] shrink-0 flex-col border-r p-4 sm:flex">
         <div
           onMouseDown={startDesktopWindowDragIfBlank}
           onDoubleClick={toggleDesktopWindowMaximizeIfBlank}
@@ -575,11 +588,8 @@ const SettingsModalContent = memo(function SettingsModalContent({
                 key={item.key}
                 type="button"
                 aria-pressed={active}
-                onClick={() => {
-                  triggerHaptic("light");
-                  setSection(item.key);
-                }}
-                className={`pc-spring cg-tap relative flex w-full items-center gap-2.5 rounded-2xl px-3 py-2.5 text-left ${
+                onClick={() => handleSelectSection(item.key)}
+                className={`${hasSwitchedSection ? "pc-spring " : ""}cg-tap relative flex w-full items-center gap-2.5 rounded-2xl px-3 py-2.5 text-left ${
                   active
                     ? "cg-nav-active font-semibold"
                     : "cg-text-strong hover:bg-[var(--cg-hover-fill)]"
@@ -598,12 +608,13 @@ const SettingsModalContent = memo(function SettingsModalContent({
       </aside>
 
       {/* ==================== 右侧设置内容 ==================== */}
-      <div className="cg-panel-body flex min-w-0 flex-1 flex-col overflow-hidden">
-        {/* 顶栏 */}
+      <div className="cg-panel-body cg-settings-body flex min-w-0 flex-1 flex-col overflow-hidden">
+        {/* 顶栏（独立稳态合成层 + 100% 实底，避免 Android WebView 闪穿） */}
         <div
+          data-testid="settings-modal-header"
           onMouseDown={startDesktopWindowDragIfBlank}
           onDoubleClick={toggleDesktopWindowMaximizeIfBlank}
-          className="cg-divider cg-panel-header shrink-0 border-b px-4 py-2 sm:px-6 sm:py-4"
+          className="cg-divider cg-panel-header cg-settings-header shrink-0 border-b px-4 py-2 sm:px-6 sm:py-4"
         >
           <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-slate-400/30 sm:hidden" />
           <div className="mx-auto flex w-full max-w-[720px] items-center justify-between gap-2">
@@ -638,8 +649,8 @@ const SettingsModalContent = memo(function SettingsModalContent({
                   key={item.key}
                   type="button"
                   aria-pressed={section === item.key}
-                  onClick={() => { triggerHaptic("light"); setSection(item.key); }}
-                  className={`pc-spring cg-tap flex-1 shrink-0 rounded-full px-2.5 py-1.5 text-[11.5px] whitespace-nowrap ${
+                  onClick={() => handleSelectSection(item.key)}
+                  className={`${hasSwitchedSection ? "pc-spring " : ""}cg-tap flex-1 shrink-0 rounded-full px-2.5 py-1.5 text-[11.5px] whitespace-nowrap ${
                     active
                       ? "cg-slot-thumb font-semibold"
                       : "cg-text-muted font-medium"
@@ -653,20 +664,8 @@ const SettingsModalContent = memo(function SettingsModalContent({
         </div>
 
           {/* 滚动设置表单区（桌面端严格居中 max-width: 720px） */}
-          <div className="flex-1 overflow-y-auto p-3 text-xs sm:p-6">
+          <div className="flex-1 overflow-y-auto overscroll-y-contain p-3 text-xs sm:p-6">
             <div className="mx-auto w-full max-w-[720px] space-y-3 sm:space-y-5">
-            {!bodyReady ? (
-              <div className="space-y-4">
-                <div className="cg-ink-tint-subtle h-5 w-44 rounded-lg" />
-                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-                  <div className="cg-ink-tint-subtle h-14 rounded-2xl" />
-                  <div className="cg-ink-tint-subtle h-14 rounded-2xl" />
-                  <div className="cg-ink-tint-subtle h-14 rounded-2xl" />
-                </div>
-                <div className="cg-ink-tint-subtle h-24 rounded-2xl" />
-              </div>
-            ) : (
-              <>
             {/* ==================== 分区 0：网盘（挂载与管理统一入口） ==================== */}
             {section === "drives" && (
               <DriveMountDrawer
@@ -676,20 +675,11 @@ const SettingsModalContent = memo(function SettingsModalContent({
                 drives={mountedDrives}
                 engineStatus={status}
                 onClose={onClose}
-                onMounted={(mounted) => {
-                  onMountedDrive?.(mounted);
-                }}
-                onDrivesChanged={(next) => {
-                  setMountedDrives(next);
-                  onDrivesChanged?.(next);
-                }}
+                onMounted={handleDriveMounted}
+                onDrivesChanged={handleDriveListChanged}
                 onDriveRenamed={onDriveRenamed}
                 onReorderDrives={onReorderDrives}
-                onRefreshProbe={async () => {
-                  if (onRefreshProbe) {
-                    await onRefreshProbe();
-                  }
-                }}
+                onRefreshProbe={handleDriveRefreshProbe}
                 onToast={onToast}
               />
             )}
@@ -1787,19 +1777,6 @@ const SettingsModalContent = memo(function SettingsModalContent({
               </button>
 
               <CgCollapse open={aboutOpen}>
-                <UpdateSettings />
-                <details className="cg-card mt-2.5 rounded-2xl p-3.5 text-xs leading-relaxed">
-                  <summary className="cursor-pointer">版权与许可 · Copyright and license</summary>
-                  <p className="mt-2">© 2026 PureCloud 著作权人 · AGPL-3.0-only</p>
-                  <p className="cg-text-muted mt-1">
-                    PureCloud 采用 GNU Affero 通用公共许可证第 3 版。允许商用、修改和再分发，须遵守许可条件。软件不提供担保，适用法律另有规定的除外。第三方组件保留原许可。
-                  </p>
-                  <pre className="mt-3 max-h-64 overflow-y-auto whitespace-pre-wrap break-words font-sans">{licenseText}</pre>
-                  <details className="mt-3">
-                    <summary className="cursor-pointer">第三方声明 · Third-party notices</summary>
-                    <pre className="mt-2 max-h-64 overflow-y-auto whitespace-pre-wrap break-words font-sans">{thirdPartyText}</pre>
-                  </details>
-                </details>
                 <div className="cg-card mt-2.5 space-y-2.5 rounded-2xl p-3.5 text-[11px] leading-relaxed">
                   <p className="cg-text-muted">
                     PureCloud 是一款纯净的多网盘空间，统一管理阿里云盘、夸克网盘、Google
@@ -1807,7 +1784,7 @@ const SettingsModalContent = memo(function SettingsModalContent({
                   </p>
                   <div className="cg-divider cg-text-subtle space-y-1 border-t pt-2.5 font-mono text-[10.5px]">
                     <div>
-                      版本：v{status?.app_version ?? "1.0.0"} · 存储内核：
+                      版本：v{status?.app_version ?? "0.5.11"} · 存储内核：
                       {status?.version ?? "OpenList v4.2.9"}
                     </div>
                     {status?.base_url && (
@@ -1817,7 +1794,7 @@ const SettingsModalContent = memo(function SettingsModalContent({
                     )}
                     {status?.data_dir && (
                       <div className="break-all">
-                        数据目录：{status.data_dir}（当前用户）
+                        数据目录：{status.data_dir}（便携独立，不写入 AppData）
                       </div>
                     )}
                     {status?.proxy.no_proxy && (
@@ -1829,8 +1806,6 @@ const SettingsModalContent = memo(function SettingsModalContent({
                 </div>
               </CgCollapse>
             </div>
-              </>
-            )}
             </div>
           </div>
         </div>

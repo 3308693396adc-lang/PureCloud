@@ -37,6 +37,7 @@ import {
   SPRING_LIQUID,
   type BaiduAuthStatus,
   type CoreDriveBrand,
+  type GoogleDriveReauthStartResult,
   type GoogleLoopbackPollResult,
   type GoogleLoopbackStartResult,
   type MountedDriveSummary,
@@ -65,6 +66,27 @@ import { CgSelect } from "../ui/Primitives";
 export type DrawerBrandTab = CoreDriveBrand | "more";
 
 const MOUNTED_COLLAPSED_STORAGE_KEY = "cg_settings_mounted_drives_collapsed";
+const GOOGLE_CLOUD_AUDIENCE_URL = "https://console.cloud.google.com/auth/audience";
+const GOOGLE_CLOUD_CLIENTS_URL = "https://console.cloud.google.com/auth/clients";
+
+let cachedDriverTemplates: OpenListDriverTemplate[] | null = null;
+
+function isGdriveAuthExpiredDrive(drive: MountedDriveSummary): boolean {
+  if (drive.kind !== "gdrive" || drive.disabled) return false;
+  if (typeof drive.auth_expired === "boolean") {
+    return drive.auth_expired;
+  }
+  const st = drive.status || "";
+  if (
+    /dial tcp|i\/o timeout|deadline exceeded|tls handshake|unexpected eof|:\s*eof|connection refused|connection reset|proxyconnect|no such host|unreachable/i.test(
+      st
+    ) &&
+    !/invalid_grant|revoked|unauthorized|unauthenticated|401|403/i.test(st)
+  ) {
+    return false;
+  }
+  return /invalid_grant|expired|revoked|401|unauthenticated|unauthorized/i.test(st);
+}
 
 interface BatchMountDraftRow {
   id: string;
@@ -217,7 +239,9 @@ export const DriveMountDrawer = memo(function DriveMountDrawer({
   const [baiduAuth, setBaiduAuth] = useState<BaiduAuthStatus | null>(null);
   const [baiduCookieInput, setBaiduCookieInput] = useState("");
   const [baiduBusy, setBaiduBusy] = useState(false);
-  const [driverTemplates, setDriverTemplates] = useState<OpenListDriverTemplate[]>([]);
+  const [driverTemplates, setDriverTemplates] = useState<OpenListDriverTemplate[]>(
+    () => cachedDriverTemplates ?? []
+  );
   const [selectedDriverName, setSelectedDriverName] = useState<string>("123Pan");
   const [genericMountPath, setGenericMountPath] = useState<string>("/123");
   const [genericRemark, setGenericRemark] = useState<string>("123云盘");
@@ -240,7 +264,8 @@ export const DriveMountDrawer = memo(function DriveMountDrawer({
   const [qrLoading, setQrLoading] = useState(false);
   const [qrHint, setQrHint] = useState("点击生成二维码，使用手机夸克 App 扫一扫秒速接入");
 
-  // Google Drive 自有客户端闭环授权表单态
+  // Google Drive 挂载与一键原地续签表单态
+  const [gdAuthMode, setGdAuthMode] = useState<"own_client" | "online_api">("own_client");
   const [gdClientId, setGdClientId] = useState("");
   const [gdClientSecret, setGdClientSecret] = useState("");
   const [gdRefreshToken, setGdRefreshToken] = useState("");
@@ -249,6 +274,12 @@ export const DriveMountDrawer = memo(function DriveMountDrawer({
   const [gdLoopbackSession, setGdLoopbackSession] =
     useState<GoogleLoopbackStartResult | null>(null);
   const [gdLoopbackMsg, setGdLoopbackMsg] = useState("");
+  const [gdReauthTarget, setGdReauthTarget] = useState<{
+    driveId: number;
+    mountPath: string;
+    remark: string;
+  } | null>(null);
+  const [gdReauthStartingId, setGdReauthStartingId] = useState<number | null>(null);
   const gdHandlingCompleteRef = useRef(false);
 
   // 百度网盘挂载表单态（OpenList BaiduNetdisk 驱动 · 刷新令牌）
@@ -277,41 +308,60 @@ export const DriveMountDrawer = memo(function DriveMountDrawer({
     if (!open) return;
     setBrand(initialBrand);
     setFeedback(null);
+  }, [open, initialBrand]);
+
+  // 按需懒加载：仅当切到百度/123/更多网盘时才请求对应后端接口，避免打开设置默认页时在 180~400ms 触发无意义大 JSON 重渲染
+  useEffect(() => {
+    if (!open || brand !== "baidu") return;
     let cancelled = false;
-    const timer = window.setTimeout(() => {
-      if (cancelled) return;
-      invoke<BaiduAuthStatus>("baidu_get_auth_status")
-        .then((res) => {
-          if (!cancelled) setBaiduAuth(res);
-        })
-        .catch(() => {});
-      invoke<OpenListDriverTemplate[]>("list_driver_templates")
-        .then((tpls) => {
-          if (cancelled) return;
-          setDriverTemplates(tpls);
-          if (tpls.length > 0) {
-            const def =
-              tpls.find((t) => t.driver_name === "123Pan") || tpls[0];
-            setSelectedDriverName(def.driver_name);
-            setGenericMountPath(def.default_mount_path);
-            setGenericRemark(def.label);
-            const initMap: Record<string, string | boolean> = {};
-            for (const f of def.fields) {
-              initMap[f.name] =
-                f.field_type === "bool"
-                  ? f.default_value === "true"
-                  : f.default_value || "";
-            }
-            setGenericFields(initMap);
-          }
-        })
-        .catch(() => {});
-    }, 180);
+    invoke<BaiduAuthStatus>("baidu_get_auth_status")
+      .then((res) => {
+        if (!cancelled) setBaiduAuth(res);
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
-      window.clearTimeout(timer);
     };
-  }, [open, initialBrand]);
+  }, [open, brand]);
+
+  useEffect(() => {
+    if (!open) return;
+    const needsTemplates =
+      brand === "more" || brand === "baidu" || brand === "pan123";
+    if (!needsTemplates) return;
+    const applyTemplates = (tpls: OpenListDriverTemplate[]) => {
+      setDriverTemplates(tpls);
+      if (tpls.length > 0 && brand === "more") {
+        const def = tpls.find((t) => t.driver_name === "123Pan") || tpls[0];
+        setSelectedDriverName(def.driver_name);
+        setGenericMountPath(def.default_mount_path);
+        setGenericRemark(def.label);
+        const initMap: Record<string, string | boolean> = {};
+        for (const f of def.fields) {
+          initMap[f.name] =
+            f.field_type === "bool"
+              ? f.default_value === "true"
+              : f.default_value || "";
+        }
+        setGenericFields(initMap);
+      }
+    };
+    if (cachedDriverTemplates && cachedDriverTemplates.length > 0) {
+      applyTemplates(cachedDriverTemplates);
+      return;
+    }
+    let cancelled = false;
+    invoke<OpenListDriverTemplate[]>("list_driver_templates")
+      .then((tpls) => {
+        if (cancelled) return;
+        cachedDriverTemplates = tpls;
+        applyTemplates(tpls);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [open, brand]);
 
   useEffect(() => {
     if (!open) return;
@@ -621,9 +671,14 @@ export const DriveMountDrawer = memo(function DriveMountDrawer({
     notify,
   ]);
 
-  // ==================== Google Drive 非阻塞 127.0.0.1 闭环回调监听与自动挂载 ====================
+  // ==================== Google Drive 非阻塞 127.0.0.1 闭环回调监听与自动挂载 / 一键原地续签 ====================
   const executeMountGoogleWithToken = useCallback(
-    async (tokenToUse: string, cidToUse: string, csecToUse: string) => {
+    async (
+      tokenToUse: string,
+      cidToUse: string,
+      csecToUse: string,
+      useOnlineApi = false
+    ) => {
       const target = resolveSingleTarget("gdrive");
       setSubmitting(true);
       setFeedback({
@@ -637,9 +692,9 @@ export const DriveMountDrawer = memo(function DriveMountDrawer({
             remark: target.remark,
             refresh_token: tokenToUse.trim(),
             root_folder_id: gdRootFolder.trim() || "root",
-            use_online_api: false,
-            client_id: cidToUse.trim(),
-            client_secret: csecToUse.trim(),
+            use_online_api: useOnlineApi,
+            client_id: useOnlineApi ? "" : cidToUse.trim(),
+            client_secret: useOnlineApi ? "" : csecToUse.trim(),
           },
         });
         setGdRefreshToken("");
@@ -679,10 +734,45 @@ export const DriveMountDrawer = memo(function DriveMountDrawer({
         if (poll.state === "completed" && poll.refresh_token) {
           gdHandlingCompleteRef.current = true;
           const rt = poll.refresh_token;
+          const completedSessionId = gdLoopbackSession.session_id;
           const targetRowId = gdLoopbackTargetRowId;
+          const activeReauth = gdReauthTarget;
           setGdLoopbackSession(null);
           setGdLoopbackTargetRowId(null);
-          if (targetRowId) {
+          setGdReauthTarget(null);
+          if (activeReauth) {
+            setSubmitting(true);
+            setFeedback({
+              kind: "info",
+              text: `已捕获新授权，正在原地续签 ${activeReauth.remark || activeReauth.mountPath}...`,
+            });
+            try {
+              const updated = await invoke<MountedDriveSummary>(
+                "google_drive_reauth_complete",
+                {
+                  driveId: activeReauth.driveId,
+                  sessionId: completedSessionId,
+                  refreshToken: null,
+                }
+              );
+              const refreshed = await invoke<MountedDriveSummary[]>("list_drives").catch(
+                () =>
+                  drives.map((item) =>
+                    item.id === updated.id ? updated : item
+                  )
+              );
+              onDrivesChanged(refreshed);
+              setFeedback({
+                kind: "success",
+                text: `${updated.remark || updated.mount_path} 续签成功并已恢复在线！`,
+              });
+              onToast(`${updated.remark || updated.mount_path} 已续签恢复在线！`);
+            } catch (reauthErr) {
+              notify("error", `一键续签写盘失败：${String(reauthErr)}`);
+            } finally {
+              setSubmitting(false);
+            }
+          } else if (targetRowId) {
             updateBatchRow("gdrive", targetRowId, {
               credential: rt,
               status: "idle",
@@ -696,22 +786,25 @@ export const DriveMountDrawer = memo(function DriveMountDrawer({
           } else {
             setGdRefreshToken(rt);
             onToast("已捕获 Google OAuth 刷新令牌，正在自动挂载...");
-            await executeMountGoogleWithToken(rt, gdClientId, gdClientSecret);
+            await executeMountGoogleWithToken(rt, gdClientId, gdClientSecret, false);
           }
         } else if (poll.state === "failed") {
           gdHandlingCompleteRef.current = true;
           setGdLoopbackSession(null);
           setGdLoopbackTargetRowId(null);
+          setGdReauthTarget(null);
           notify("error", poll.error || poll.message || "Google 闭环授权失败");
         } else if (poll.state === "cancelled") {
           gdHandlingCompleteRef.current = true;
           setGdLoopbackSession(null);
           setGdLoopbackTargetRowId(null);
+          setGdReauthTarget(null);
         }
       } catch (err) {
         if (!stopped) {
           setGdLoopbackSession(null);
           setGdLoopbackTargetRowId(null);
+          setGdReauthTarget(null);
           notify("error", String(err));
         }
       }
@@ -735,13 +828,69 @@ export const DriveMountDrawer = memo(function DriveMountDrawer({
   }, [
     gdLoopbackSession,
     gdLoopbackTargetRowId,
+    gdReauthTarget,
     gdClientId,
     gdClientSecret,
+    drives,
+    onDrivesChanged,
     updateBatchRow,
     executeMountGoogleWithToken,
     notify,
     onToast,
   ]);
+
+  const handleStartGoogleReauth = async (drive: MountedDriveSummary) => {
+    triggerHaptic("light");
+    setGdReauthStartingId(drive.id);
+    setGdLoopbackTargetRowId(null);
+    setFeedback({
+      kind: "info",
+      text: `正在为「${drive.remark || drive.mount_path}」启动一键原地续签...`,
+    });
+    try {
+      const res = await invoke<GoogleDriveReauthStartResult>(
+        "google_drive_reauth_start",
+        { driveId: drive.id }
+      );
+      if (res.mode === "loopback" && res.session) {
+        setGdReauthTarget({
+          driveId: res.drive_id,
+          mountPath: res.mount_path,
+          remark: res.remark,
+        });
+        setGdLoopbackSession(res.session);
+        setGdLoopbackMsg(res.message);
+        const launched = await openExternalBrowser(res.session.auth_url);
+        if (launched) {
+          setFeedback({
+            kind: "info",
+            text: `已拉起浏览器为「${res.remark || res.mount_path}」续签（复用已存凭据，无需重填 ID/Secret），完成后将自动恢复在线`,
+          });
+          onToast("已拉起浏览器续签，确认授权后自动恢复在线");
+        } else {
+          await copyTextSafe(res.session.auth_url);
+          notify(
+            "info",
+            "系统拦截了自动跳转，已复制续签授权链接，请打开浏览器粘贴完成授权"
+          );
+        }
+      } else {
+        setBrand("gdrive");
+        setMountActionMode("update");
+        setUpdateTargetPath(drive.mount_path);
+        setBatchMode(false);
+        setGdAuthMode("online_api");
+        if (res.online_token_url) {
+          void openExternalBrowser(res.online_token_url);
+        }
+        notify("info", res.message);
+      }
+    } catch (err) {
+      notify("error", `启动一键续签失败：${String(err)}`);
+    } finally {
+      setGdReauthStartingId(null);
+    }
+  };
 
   const handleStartGoogleLoopback = async (targetRow?: BatchMountDraftRow) => {
     const cid = (targetRow?.overrideClientId.trim() || gdClientId.trim());
@@ -752,6 +901,7 @@ export const DriveMountDrawer = memo(function DriveMountDrawer({
     }
 
     setGdStartingLoopback(true);
+    setGdReauthTarget(null);
     setGdLoopbackTargetRowId(targetRow?.id ?? null);
     setFeedback({
       kind: "info",
@@ -806,6 +956,7 @@ export const DriveMountDrawer = memo(function DriveMountDrawer({
     const sid = gdLoopbackSession.session_id;
     setGdLoopbackSession(null);
     setGdLoopbackTargetRowId(null);
+    setGdReauthTarget(null);
     try {
       await invoke("google_loopback_cancel", { sessionId: sid });
     } catch {
@@ -819,6 +970,10 @@ export const DriveMountDrawer = memo(function DriveMountDrawer({
       notify("error", "请先完成浏览器授权获取令牌，或手动粘贴 Refresh Token");
       return;
     }
+    if (gdAuthMode === "online_api") {
+      await executeMountGoogleWithToken(gdRefreshToken, "", "", true);
+      return;
+    }
     if (!gdClientId.trim() || !gdClientSecret.trim()) {
       notify(
         "error",
@@ -826,7 +981,7 @@ export const DriveMountDrawer = memo(function DriveMountDrawer({
       );
       return;
     }
-    await executeMountGoogleWithToken(gdRefreshToken, gdClientId, gdClientSecret);
+    await executeMountGoogleWithToken(gdRefreshToken, gdClientId, gdClientSecret, false);
   };
 
   const openExternal = async (url: string) => {
@@ -1506,11 +1661,29 @@ export const DriveMountDrawer = memo(function DriveMountDrawer({
     }
   };
 
+  const expiredGdrives = useMemo(
+    () => cloudDrives.filter((d) => isGdriveAuthExpiredDrive(d)),
+    [cloudDrives]
+  );
+
   const googleConsoleLink = (
-    <button type="button" onClick={() => void openExternal("https://console.cloud.google.com/auth/clients")}
-      className="cg-btn-secondary inline-flex items-center gap-2 rounded-full px-3.5 py-2 text-xs font-medium">
-      <ExternalLink size={14}/> 打开 Google Cloud 控制台
-    </button>
+    <div className="flex flex-wrap items-center gap-1.5">
+      <button
+        type="button"
+        onClick={() => void openExternal(GOOGLE_CLOUD_CLIENTS_URL)}
+        className="cg-btn-secondary inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11.5px] font-medium"
+      >
+        <ExternalLink size={13} /> 打开 OAuth 客户端控制台
+      </button>
+      <button
+        type="button"
+        data-testid="gdrive-open-audience-btn"
+        onClick={() => void openExternal(GOOGLE_CLOUD_AUDIENCE_URL)}
+        className="cg-btn-secondary inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11.5px] font-medium"
+      >
+        <ShieldCheck size={13} /> 发布为生产环境（防 7 天过期）
+      </button>
+    </div>
   );
 
   const brandSelectorBlock = (
@@ -1814,6 +1987,45 @@ export const DriveMountDrawer = memo(function DriveMountDrawer({
                             canReorder ? "pl-7 md:pl-0" : ""
                           }`}
                         >
+                          {isGdriveAuthExpiredDrive(d) && (
+                            <button
+                              type="button"
+                              data-testid={`reauth-gdrive-btn-${d.mount_path}`}
+                              disabled={gdReauthStartingId === d.id || submitting}
+                              onClick={() => void handleStartGoogleReauth(d)}
+                              title="复用已保存的 Client ID/Secret 拉起浏览器原地续签"
+                              className="cg-btn-primary inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-2.5 text-[10.5px] font-semibold whitespace-nowrap disabled:opacity-55"
+                            >
+                              {gdReauthStartingId === d.id ? (
+                                <DirectoryReadLoader
+                                  variant="ring"
+                                  size={11}
+                                  color="#FFFFFF"
+                                />
+                              ) : (
+                                <RefreshCw className="h-3 w-3 shrink-0" />
+                              )}
+                              <span>一键续签</span>
+                            </button>
+                          )}
+                          {d.kind === "gdrive" &&
+                            !d.disabled &&
+                            d.status !== "work" &&
+                            !isGdriveAuthExpiredDrive(d) && (
+                              <button
+                                type="button"
+                                data-testid={`reconnect-gdrive-btn-${d.mount_path}`}
+                                onClick={() => {
+                                  triggerHaptic("light");
+                                  void onRefreshProbe();
+                                }}
+                                title="重新检测代理并热重连 Google Drive"
+                                className="cg-btn-primary inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-2.5 text-[10.5px] font-semibold whitespace-nowrap"
+                              >
+                                <RefreshCw className="h-3 w-3 shrink-0" />
+                                <span>重连</span>
+                              </button>
+                            )}
                           <button
                             type="button"
                             data-testid={`rename-drive-btn-${d.mount_path}`}
@@ -1961,6 +2173,65 @@ export const DriveMountDrawer = memo(function DriveMountDrawer({
               </div>
             </div>
           </div>
+
+          {/* 检测到 Google Drive 令牌过期（常见 7 天 Testing 吊销）时展示紧凑长期解决卡 */}
+          {expiredGdrives.length > 0 && (
+            <div
+              data-testid="gdrive-7day-fix-banner"
+              className="cg-divider space-y-2 border-t px-4 py-3 text-[11px] leading-relaxed"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="cg-text flex items-center gap-1.5 font-semibold">
+                  <AlertCircle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                  <span>
+                    {expiredGdrives.length} 个 Google Drive 授权已过期（防 7 天断开指引）
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  data-testid="gdrive-banner-publish-btn"
+                  onClick={() => void openExternal(GOOGLE_CLOUD_AUDIENCE_URL)}
+                  className="cg-btn-secondary inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1 text-[10.5px] font-semibold"
+                >
+                  <ExternalLink className="h-3 w-3" />
+                  <span>前往发布为生产环境</span>
+                </button>
+              </div>
+              <p className="cg-text-muted text-[10.5px]">
+                Google Cloud 新建项目默认处于 <b className="cg-text">测试 (Testing)</b>{" "}
+                状态，Google 会强制每 <b className="cg-text">7 天</b> 吊销令牌（
+                <code className="font-mono">invalid_grant</code>）。打开上方发布页点击{" "}
+                <b className="cg-text">发布应用 (Publish App)</b> 切换为生产环境（个人使用无需审核），再点列表里的{" "}
+                <b className="cg-text">一键续签</b>（自动复用已存凭据）即可永久稳定挂载。
+              </p>
+              {gdLoopbackSession && gdReauthTarget && (
+                <div className="cg-well flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-[11px]">
+                  <span className="cg-text flex items-center gap-1.5">
+                    <GdriveAuthLoader variant="orbit" size={14} className="cg-text" />
+                    <span>
+                      正在等待「{gdReauthTarget.remark || gdReauthTarget.mountPath}」浏览器续签回调...
+                    </span>
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => void openExternal(gdLoopbackSession.auth_url)}
+                      className="cg-btn-secondary rounded-lg px-2 py-1 text-[10.5px]"
+                    >
+                      重开浏览器
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleCancelGoogleLoopback}
+                      className="cg-btn-secondary rounded-lg px-2 py-1 text-[10.5px]"
+                    >
+                      取消
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
     </section>
@@ -2935,19 +3206,106 @@ export const DriveMountDrawer = memo(function DriveMountDrawer({
                     </button>
                   </div>
 
+                  {/* 连接模式切换：自有 OAuth 客户端（生产环境永久有效） vs 免自建项目在线令牌（不 7 天过期） */}
+                  <div className="liquid-pill-track relative grid grid-cols-2 rounded-2xl p-1">
+                    <div
+                      style={{
+                        width: "calc((100% - 8px) / 2)",
+                        transform: `translate3d(${gdAuthMode === "own_client" ? 0 : 100}%, 0, 0)`,
+                        transition: "transform 200ms cubic-bezier(0.22, 1, 0.36, 1)",
+                      }}
+                      className="liquid-glass pointer-events-none absolute top-1 bottom-1 left-1 rounded-xl"
+                    />
+                    <button
+                      type="button"
+                      data-testid="gdrive-mode-own-client"
+                      onClick={() => setGdAuthMode("own_client")}
+                      className={`cg-tap relative z-10 rounded-xl py-2 text-xs ${
+                        gdAuthMode === "own_client"
+                          ? "cg-text font-semibold"
+                          : "cg-text-muted"
+                      }`}
+                    >
+                      自有客户端（推荐）
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="gdrive-mode-online-api"
+                      onClick={() => setGdAuthMode("online_api")}
+                      className={`cg-tap relative z-10 rounded-xl py-2 text-xs ${
+                        gdAuthMode === "online_api"
+                          ? "cg-text font-semibold"
+                          : "cg-text-muted"
+                      }`}
+                    >
+                      免建项目 · 在线令牌
+                    </button>
+                  </div>
+
+                  {gdAuthMode === "online_api" ? (
+                    <div className="space-y-3">
+                      <div className="cg-card rounded-2xl p-3.5 text-xs leading-relaxed">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="cg-text font-semibold">
+                            OpenList 官方在线刷新 · 免自建 Google Cloud 项目
+                          </span>
+                          <span className="cg-ink-tint cg-text rounded-full px-2 py-0.5 text-[10px] font-medium">
+                            不 7 天过期
+                          </span>
+                        </div>
+                        <p className="cg-text-muted mt-1 text-[11px]">
+                          使用 OpenList 已发布生产环境的 OAuth 客户端自动续期，无需创建 Client ID / Secret，也不会触发个人项目 7 天 Testing 过期。
+                        </p>
+                      </div>
+
+                      <div className="space-y-2">
+                        <label className="cg-text-strong block text-xs font-medium">
+                          1. 获取 Google Drive 在线刷新令牌
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => openExternal("https://api.oplist.org/")}
+                          className="cg-btn-secondary flex w-full items-center justify-center gap-2 rounded-2xl py-2.5 text-xs font-medium"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                          <span>前往 OpenList 令牌页获取 Google Drive 令牌</span>
+                        </button>
+                        <div className="relative">
+                          <input
+                            data-testid="gdrive-online-token-input"
+                            value={gdRefreshToken}
+                            onChange={(e) => setGdRefreshToken(e.target.value)}
+                            placeholder="粘贴获取到的 Google Drive Refresh Token"
+                            className="cg-well w-full rounded-xl py-2.5 pr-16 pl-3 font-mono text-xs"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => pasteFromClipboard(setGdRefreshToken)}
+                            className="cg-btn-secondary absolute top-1/2 right-2 -translate-y-1/2 rounded-lg px-2 py-1 text-[11px]"
+                          >
+                            粘贴
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
                   <div className="cg-card rounded-2xl p-3.5 text-xs leading-relaxed">
                     <div className="flex items-center justify-between gap-2">
                       <span className="cg-text font-semibold">
-                        自有 Google OAuth 客户端 · 本地闭环授权
+                        自有 Google OAuth 客户端 · 发布生产后永久有效
                       </span>
                       <span className="cg-ink-tint cg-text rounded-full px-2 py-0.5 text-[10px] font-medium">
-                        稳定免受限
+                        稳定免限流
                       </span>
                     </div>
                     <p className="cg-text-muted mt-1 text-[11px]">
-                      在 Google Cloud Console 创建类型为{" "}
-                      <b className="cg-text">桌面应用 (Desktop app)</b> 的 OAuth 客户端
-                      ID，填入下方后点击一键闭环授权，系统将拉起外部浏览器并在授权后自动捕获令牌完成挂载。
+                      1. 在 Google Cloud Console 创建{" "}
+                      <b className="cg-text">桌面应用 (Desktop app)</b> OAuth 客户端；
+                      2. <b className="cg-text">长期防断开关键一步</b>：前往{" "}
+                      <b className="cg-text">Audience（OAuth 同意屏幕）</b>点击{" "}
+                      <b className="cg-text">发布应用 (Publish App)</b>{" "}
+                      转为生产环境（个人使用无需提交审核），避免默认的 7 天测试期自动吊销令牌。
                     </p>
                   </div>
 
@@ -3085,6 +3443,8 @@ export const DriveMountDrawer = memo(function DriveMountDrawer({
                       </button>
                     </div>
                   </div>
+                    </>
+                  )}
 
                   <div>
                     <label className="cg-text-muted text-xs">

@@ -183,7 +183,7 @@ import { appendTransferHistory, clearTransferHistory } from "/src/utils/transfer
 const DRIVES = [
   { id: 1, mount_path: "/aliyun", driver: "AliyundriveOpen", kind: "aliyun", status: "work", status_message: "", disabled: false, order: 1, remark: "阿里云盘", show_on_home: true },
   { id: 2, mount_path: "/quark", driver: "Quark", kind: "quark", status: "work", status_message: "", disabled: false, order: 2, remark: "夸克网盘·陌雪", show_on_home: true },
-  { id: 3, mount_path: "/gdrive214", driver: "GoogleDrive", kind: "gdrive", status: "work", status_message: "", disabled: false, order: 3, remark: "person@example.invalid", show_on_home: true },
+  { id: 3, mount_path: "/gdrive214", driver: "GoogleDrive", kind: "gdrive", status: "work", status_message: "", disabled: false, order: 3, remark: "2147293882adc@gmail.com", show_on_home: true },
 ];
 
 const GDRIVE_ITEMS = [
@@ -223,7 +223,7 @@ window.__PC030_MOCK_INVOKE__ = async (cmd, args) => {
       base_url: "http://127.0.0.1:5244",
       version: "OpenList v4.2.9",
       app_version: "1.0.0",
-      data_dir: "C:/Fixture/data",
+      data_dir: "F:/Pure series/Release/data",
       pid: 1234,
       ink_color: "#10B981",
       theme_mode: "light",
@@ -255,7 +255,7 @@ window.__PC030_MOCK_INVOKE__ = async (cmd, args) => {
       tailscale_running: true,
       tailscale_logged_in: true,
       self_hostname: "purecloud-desktop",
-      self_ip: "100.64.0.70",
+      self_ip: "100.74.84.104",
       tailnet_name: "pure.ts.net",
       connected_peer: {
         hostname: "purecloud-mobile",
@@ -284,7 +284,7 @@ window.__PC030_MOCK_INVOKE__ = async (cmd, args) => {
     };
   }
   if (cmd === "embedded_tailscale_status") {
-    return { running: true, logged_in: true, self_ip: "100.64.0.70", auth_url: "" };
+    return { running: true, logged_in: true, self_ip: "100.74.84.104", auth_url: "" };
   }
   if (cmd === "staging_list_cloud_copy_jobs") return [];
   if (cmd === "get_transfer_queue") return { concurrency_limit: 4, active_count: 0, total_speed_bps: 0, tasks: [] };
@@ -483,7 +483,7 @@ describe("PC-BUG-030 桌面顶栏与侧栏去冗余、网格文件夹艺术字�
     // 2.2 进入 Google Drive 目录（列表模式）
     const listCheck = await cdp.evalAsync(`(async () => {
       const driveBtn = [...document.querySelectorAll("aside button")].find((b) =>
-        b.textContent?.includes("person")
+        b.textContent?.includes("2147293882adc")
       );
       driveBtn?.click();
       await new Promise((r) => setTimeout(r, 320));

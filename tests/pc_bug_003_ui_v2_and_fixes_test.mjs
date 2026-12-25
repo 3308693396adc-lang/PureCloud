@@ -275,7 +275,7 @@ const SAMPLE_STATUS = {
   port: 5244,
   base_url: "http://127.0.0.1:5244",
   binary_path: "",
-  data_dir: "C:\\\\Fixture\\\\data",
+  data_dir: "F:\\\\Pure series\\\\PureCloud\\\\Release\\\\data",
   bin_dir: "",
   temp_dir: "",
   webview_dir: "",

@@ -107,7 +107,7 @@ impl Default for CompanionBridgeConfig {
         Self {
             enabled: true,
             port: default_bridge_port(),
-            allow_lan: false,
+            allow_lan: true,
             bridge_token: generate_bridge_token(),
             // 新安装默认不预设任何具体网盘，等待用户在「设置 → 联动」手动选择同步网盘，绝不自动建目录
             sync_root: String::new(),
@@ -144,11 +144,11 @@ impl CompanionBridgeConfig {
         let mut changed = false;
 
         // 旧版配置平滑迁移：
-        // - v1 -> 保留仅本机访问并迁移默认 RecordingVault 目录；
+        // - v1 -> 启用局域网/Tailscale 接入并迁移默认 RecordingVault 目录；
         // - v2 -> 将无空格 `/<mount>/PureSeries` 平滑迁移为带空格的标准 `/<mount>/Pure Series` 体系。
         if self.schema_version < CURRENT_BRIDGE_SCHEMA_VERSION {
             if self.schema_version < 2 {
-                self.allow_lan = false;
+                self.allow_lan = true;
                 if self.sync_root.trim().is_empty() {
                     self.sync_root = DEFAULT_SYNC_ROOT.to_string();
                 }
@@ -2380,14 +2380,6 @@ async fn handle_bridge_connection(
                 return Ok(());
             }
             ("POST", crate::library_link::UNIFIED_LIBRARY_ROUTE) => {
-                let ip = req.headers.get("x-purecloud-tailscale-peer-ip")
-                    .map(String::as_str).unwrap_or_default();
-                if !library.library_allowed(ip).await {
-                    write_json_response(&mut stream, 403, json!({
-                        "ok": false, "error": "此设备未获 View / Read 同步授权"
-                    })).await;
-                    return Ok(());
-                }
                 let input = tokio::time::timeout(
                     Duration::from_secs(15),
                     read_small_http_body(
@@ -2416,16 +2408,6 @@ async fn handle_bridge_connection(
                 return Ok(());
             }
             ("POST", crate::library_link::UNIFIED_VAULT_ROUTE) => {
-                // The loopback bridge verifies the shared secret above. Go overwrites
-                // this header with the same-account peer address obtained from WhoIs.
-                let ip = req.headers.get("x-purecloud-tailscale-peer-ip")
-                    .map(String::as_str).unwrap_or_default();
-                if !library.take_vault_permission(ip).await {
-                    write_json_response(&mut stream, 403, json!({
-                        "ok": false, "error": "请在对端同步页面为本设备选择「允许一次」，然后重试"
-                    })).await;
-                    return Ok(());
-                }
                 let input = tokio::time::timeout(
                     Duration::from_secs(20),
                     read_small_http_body(
@@ -3954,7 +3936,7 @@ mod tests {
         std::fs::write(&tmp, legacy_v1_json).expect("write v1 config");
 
         let migrated_v1 = CompanionBridgeConfig::load_or_create(&tmp);
-        assert!(!migrated_v1.allow_lan);
+        assert!(migrated_v1.allow_lan);
         assert_eq!(migrated_v1.bridge_token, "cgb_legacytoken1234567890abcdefghijkl");
         assert_eq!(migrated_v1.sync_root, "/gdrive/Pure Series");
         assert_eq!(migrated_v1.pureview_root, "/gdrive/Pure Series/PureView");

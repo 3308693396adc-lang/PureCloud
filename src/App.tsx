@@ -57,7 +57,6 @@ import { HomeWorkspace } from "./components/Home/HomeWorkspace";
 import { DriveBrandIcon, getFileTypeLabel } from "./components/ui/FileTypeIcon";
 import { CgDialogFrame } from "./components/ui/Primitives";
 import { type DrawerBrandTab } from "./components/Drives/DriveMountDrawer";
-import { PublicUpdates } from "./components/PublicUpdates";
 import { SettingsModal } from "./components/Settings/SettingsModal";
 import { MediaPreviewModal } from "./components/Preview/MediaPreviewModal";
 import { FileContextMenu } from "./components/Browser/FileContextMenu";
@@ -2530,6 +2529,13 @@ export default function App() {
     () => openSettingsModal("drives"),
     []
   );
+  const handleOpenSyncFromSettings = useCallback(
+    (tab?: "scan" | "generate") => {
+      setSyncInitial(tab);
+      handleOpenSync();
+    },
+    [handleOpenSync]
+  );
   const handleMountedDrive = useCallback(
     async (mounted: MountedDriveSummary) => {
       invalidateDirectoryCache();
@@ -3520,7 +3526,7 @@ export default function App() {
         inkColor={inkColor}
         onInkColorChange={setInkColor}
         onClose={closeSettingsModal}
-        onOpenSync={(tab) => { setSyncInitial(tab); handleOpenSync(); }}
+        onOpenSync={handleOpenSyncFromSettings}
         onMountedDrive={handleMountedDrive}
         onDrivesChanged={handleDrivesChanged}
         onDriveRenamed={handleDriveRenamed}
@@ -3960,7 +3966,6 @@ export default function App() {
         )}
       </AnimatePresence>
 
-      <PublicUpdates notify={showToast} />
       {/* 悬浮高定胶囊轻提示 Toast */}
       <AnimatePresence>
         {toast && (

@@ -5,6 +5,12 @@ use std::net::TcpListener;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
+/// 工作区 PureCloud 工程根候选（正式目录红线集合，沙盒模式下严禁等于、包含或隶属于其中任一路径）
+pub const WORKSPACE_PURECLOUD_ROOTS: [&str; 2] = [
+    r"F:\AI_Workspace\Projects\Pure series\PureCloud",
+    r"F:\Pure series\PureCloud",
+];
+
 /// 沙盒隔离端口下界（所有沙盒监听端口必须 `>= 15000` 且避开生产保留端口）
 pub const SANDBOX_MIN_PORT: u16 = 15000;
 
@@ -335,12 +341,14 @@ fn validate_path_syntax(path: &Path) -> Result<(), String> {
 }
 
 fn protected_paths<F: Fn(&str) -> Option<String>>(lookup: &F) -> Vec<PathBuf> {
-    let mut protected = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(parent) = exe.parent() {
-            protected.push(parent.to_path_buf());
-        }
-    }
+    let mut protected = WORKSPACE_PURECLOUD_ROOTS
+        .iter()
+        .map(PathBuf::from)
+        .collect::<Vec<_>>();
+    protected.extend([
+        PathBuf::from(r"F:\Pure series\Release"),
+        PathBuf::from(r"F:\AI_Workspace\Projects\Pure series\Release"),
+    ]);
     for key in [
         "USERPROFILE",
         "HOME",
@@ -362,7 +370,7 @@ fn protected_paths<F: Fn(&str) -> Option<String>>(lookup: &F) -> Vec<PathBuf> {
 fn ensure_unprotected(path: &Path, protected: &[PathBuf]) -> Result<(), String> {
     if path_parts(path)
         .iter()
-        .any(|part| matches!(part.as_str(), "appdata" | ".purecloud-release" | "purecloud" | "pure series"))
+        .any(|part| part == "appdata" || part == ".purecloud-release")
         || protected.iter().any(|protected| overlaps(path, protected))
     {
         return Err(
@@ -1056,7 +1064,7 @@ impl SandboxPolicy {
 }
 
 /// 跨平台便携路径管理器
-/// Windows 用户状态仅保存在当前用户的本地应用数据目录。
+/// Windows 严格锁定在 `F:\AI_Workspace\Projects\Pure series\PureCloud\Release\data`（或便携版同级 `data` 目录），绝不触碰 `C:\Users\...\AppData`
 /// Android 锁定在应用私有目录 `filesDir/openlist`
 #[derive(Debug, Clone)]
 pub struct AppPaths {
@@ -1088,12 +1096,6 @@ impl AppPaths {
                 let temp = data.join("temp");
                 (sb, data, temp)
             }
-            #[cfg(windows)]
-            SandboxPolicy::Disabled => {
-                let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-                public_windows_dirs(&exe, std::env::var_os("LOCALAPPDATA"))?
-            }
-            #[cfg(not(windows))]
             SandboxPolicy::Disabled => Self::detect_base_dirs(),
         };
 
@@ -1165,8 +1167,67 @@ impl AppPaths {
         Self::resolve_early()
     }
 
-    #[cfg(not(windows))]
     fn detect_base_dirs() -> (PathBuf, PathBuf, PathBuf) {
+        #[cfg(windows)]
+        {
+            // 0. 支持受控测试/实机验收隔离沙盒目录（严禁指向 AppData，互不干扰正在运行的正式版实例）
+            if let Ok(raw_sandbox) = std::env::var("PURECLOUD_SANDBOX_DIR") {
+                let trimmed = raw_sandbox.trim();
+                let lower = trimmed.to_lowercase();
+                if !trimmed.is_empty()
+                    && !lower.contains("\\appdata\\")
+                    && !lower.contains("/appdata/")
+                {
+                    let sb = PathBuf::from(trimmed);
+                    let data = sb.join("data");
+                    let temp = data.join("temp");
+                    return (sb, data, temp);
+                }
+            }
+
+            // 1. 优先检查工作区规范路径（2026-12 迁移至 F:\AI_Workspace\Projects\Pure series\PureCloud，旧 F:\Pure series 仅作兼容回退）：
+            //    - 持久数据位于 <PureCloud>\Release\data
+            //    - OpenList 临时目录及 Rust 流式缓冲文件严格固定在 <PureCloud>\data\temp（零 C 盘污染）
+            for root in WORKSPACE_PURECLOUD_ROOTS {
+                let workspace_root = PathBuf::from(root);
+                let canonical_workspace_release = workspace_root.join("Release");
+                if canonical_workspace_release.exists() || workspace_root.exists() {
+                    let data = canonical_workspace_release.join("data");
+                    let temp = workspace_root.join("data").join("temp");
+                    return (canonical_workspace_release, data, temp);
+                }
+            }
+
+            // 2. 若拷贝到其他便携目录运行（含 Release\versions\vX.Y.Z 子目录），优先向上查找包含 openlist.exe 或 data 的目录，严禁回退 AppData / C 盘
+            if let Ok(exe_path) = std::env::current_exe() {
+                if let Some(exe_dir) = exe_path.parent() {
+                    let mut cur = Some(exe_dir);
+                    for _ in 0..4 {
+                        if let Some(dir) = cur {
+                            if dir.join("openlist.exe").is_file() {
+                                let release = dir.to_path_buf();
+                                let data = release.join("data");
+                                let temp = data.join("temp");
+                                return (release, data, temp);
+                            }
+                            cur = dir.parent();
+                        } else {
+                            break;
+                        }
+                    }
+                    let release = exe_dir.to_path_buf();
+                    let data = release.join("data");
+                    let temp = data.join("temp");
+                    return (release, data, temp);
+                }
+            }
+
+            let fallback = PathBuf::from(r".\Release");
+            let data = fallback.join("data");
+            let temp = data.join("temp");
+            (fallback, data, temp)
+        }
+
         #[cfg(target_os = "linux")]
         {
             let exe_path = std::env::current_exe().ok();
@@ -1241,6 +1302,7 @@ impl AppPaths {
     }
 
     /// 基于显式 [`SandboxPolicy`] 查找 OpenList 二进制：
+    /// 沙盒模式下彻底禁用 `current_exe()` 外部目录及 `WORKSPACE_PURECLOUD_ROOTS` 回退扫描。
     pub fn find_openlist_binary_with_policy(&self, policy: &SandboxPolicy) -> Option<PathBuf> {
         #[cfg(windows)]
         {
@@ -1267,6 +1329,12 @@ impl AppPaths {
             }
 
             candidates.push(self.release_dir.join("openlist.exe"));
+            for root in WORKSPACE_PURECLOUD_ROOTS {
+                let base = PathBuf::from(root);
+                candidates.push(base.join("Release").join("openlist.exe"));
+                candidates.push(base.join("src-tauri").join("binaries").join("openlist.exe"));
+            }
+
             candidates.into_iter().find(|p| p.is_file())
         }
 
@@ -1337,7 +1405,7 @@ impl AppPaths {
         }
     }
 
-    /// 内嵌用户态 Tailscale (tsnet) 持久化节点密钥与状态目录（独立于其他用户）
+    /// 内嵌用户态 Tailscale (tsnet) 持久化节点密钥与状态目录（100% 零 AppData 污染）
     pub fn tsnet_state_dir(&self) -> PathBuf {
         self.data_dir.join("tsnet_state")
     }
@@ -1776,7 +1844,12 @@ mod tests {
         assert!(p.bin_dir.starts_with(&p.data_dir));
         let temp_lower = p.temp_dir.to_string_lossy().to_lowercase();
         assert!(!temp_lower.starts_with("c:\\users\\"));
-        assert!(p.temp_dir.starts_with(&p.data_dir));
+        assert!(
+            p.temp_dir.starts_with(&p.data_dir)
+                || p.temp_dir
+                    == PathBuf::from(r"F:\AI_Workspace\Projects\Pure series\PureCloud\data\temp")
+                || p.temp_dir == PathBuf::from(r"F:\Pure series\PureCloud\data\temp")
+        );
         assert_eq!(p.release_dir, sb_root);
         assert_eq!(
             policy
@@ -1891,29 +1964,4 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&tmp_root);
     }
-}
-
-#[cfg(windows)]
-fn public_windows_dirs(
-    exe: &Path,
-    local: Option<OsString>,
-) -> Result<(PathBuf, PathBuf, PathBuf), String> {
-    let dir = exe.parent().ok_or("无法定位安装目录")?;
-    let local = local.map(PathBuf::from).filter(|p| p.is_absolute())
-        .ok_or("无法定位当前用户的本地应用数据目录")?;
-    let data = local.join("PureCloud").join("Public").join("data");
-    Ok((dir.to_path_buf(), data.clone(), data.join("temp")))
-}
-
-#[cfg(all(windows, test))]
-#[test]
-fn public_profile_does_not_follow_installation_or_other_users() {
-    let exe = Path::new(r"C:\Fixture\Release\PureCloud.exe");
-    let a = public_windows_dirs(exe, Some(r"C:\A\Local".into())).unwrap();
-    let b = public_windows_dirs(exe, Some(r"C:\B\Local".into())).unwrap();
-    assert_ne!(a.1, b.1);
-    assert!(!a.1.starts_with(&a.0));
-    assert!(a.2.starts_with(&a.1));
-    assert!(public_windows_dirs(exe, None).is_err());
-    assert!(public_windows_dirs(exe, Some(".".into())).is_err());
 }

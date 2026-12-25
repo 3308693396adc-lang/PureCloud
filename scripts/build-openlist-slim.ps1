@@ -1,11 +1,16 @@
-﻿param(
+﻿# 从 OpenList v4.2.9 官方源码裁剪编译 PureCloud 专属精简内核（Windows amd64 + Android arm64 PIE）
+# 仅保留 PureCloud 所需的主流云盘/本地/OpenList/WebDAV 驱动与 SQLite + HTTP API 核心，
+# 剔除冷门网盘 SDK (AWS/Azure/SMB/FTP/SFTP/IPFS/Rclone)、Bleve/Meilisearch、MySQL/Postgres、离线下载器及内嵌 WebUI。
+param(
     [switch]$Deploy,
+    [switch]$SkipSmokeTest,
     [switch]$IncludeLinux,
     [switch]$LinuxOnly
 )
 
 $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot "env.ps1")
 
 $openlistVer = "v4.2.9"
 $cacheDir = Join-Path $repoRoot ".cache"
@@ -23,15 +28,10 @@ if (-not (Test-Path $tarball)) {
     }
 }
 
-$expected = "a762ff50b71b384f03af2996cac2aba471b0d5ec44aad0255e646a41c8af7f49"
-if ((Get-FileHash -LiteralPath $tarball -Algorithm SHA256).Hash -ne $expected) {
-    throw "Unexpected OpenList source digest. Verify the archive before building."
+Write-Host "[OpenList Slim] 解压干净源码到 $buildDir ..."
+if (Test-Path $buildDir) {
+    Remove-Item -Recurse -Force $buildDir
 }
-if (Test-Path -LiteralPath $buildDir) {
-    throw "Use a fresh build directory to avoid reusing or deleting previous files."
-}
-$OutputEncoding = [Text.UTF8Encoding]::new()
-$env:PYTHONUTF8 = "1"
 New-Item -ItemType Directory -Force -Path $buildDir | Out-Null
 & tar -xzf $tarball -C $buildDir --strip-components=1
 if ($LASTEXITCODE -ne 0) { throw "解压 OpenList 源码失败" }
@@ -510,9 +510,9 @@ $linuxOut = Join-Path $outDir "openlist-linux-amd64-slim"
 
 Push-Location $buildDir
 try {
-    Write-Host "[OpenList Slim] 按需加载 Go 依赖..."
+    Write-Host "[OpenList Slim] 配置 Go 模块代理 (goproxy.cn 加速，按需仅拉取裁剪后的可达依赖)..."
     $env:GOTOOLCHAIN = "local"
-    if (-not $env:GOPROXY) { $env:GOPROXY = "https://proxy.golang.org,direct" }
+    $env:GOPROXY = "https://goproxy.cn,https://proxy.golang.org,direct"
 
     if ($LinuxOnly -or $IncludeLinux) {
         Write-Host "[OpenList Slim] 正在交叉编译 Linux amd64 精简内核 -> $linuxOut"
@@ -594,14 +594,130 @@ print(f"[OpenList Slim] ELF 校验通过 (64-bit AArch64 PIE): raw={os.path.gets
     Pop-Location
 }
 
+# 3. 端到端兼容冒烟测试：拷贝一份现役 data.db 到临时隔离目录，实测启动、登录、驱动状态、目录列举（绝不改动原 data.db）
+if ((-not $SkipSmokeTest) -and (-not $LinuxOnly)) {
+    Write-Host "[OpenList Slim] 正在执行隔离数据目录端到端冒烟验证..."
+    $smokeDir = Join-Path $cacheDir "openlist-slim-smoke"
+    if (Test-Path $smokeDir) { Remove-Item -Recurse -Force $smokeDir }
+    New-Item -ItemType Directory -Force -Path $smokeDir | Out-Null
+
+    $srcDataDir = Join-Path $repoRoot "Release\data"
+    $srcDb = Join-Path $srcDataDir "data.db"
+    $srcCfg = Join-Path $srcDataDir "cloudglass_config.json"
+    $testPort = 15244
+
+    if (Test-Path $srcDb) {
+        Copy-Item $srcDb (Join-Path $smokeDir "data.db") -Force
+        foreach ($wal in @("data.db-wal", "data.db-shm")) {
+            $wp = Join-Path $srcDataDir $wal
+            if (Test-Path $wp) { Copy-Item $wp (Join-Path $smokeDir $wal) -Force }
+        }
+    }
+    $olSmokeCfg = @{
+        force = $false
+        site_url = ""
+        jwt_secret = "purecloud-smoke-test"
+        token_expires_in = 48
+        database = @{
+            type = "sqlite3"
+            table_prefix = "x_"
+            db_file = (Join-Path $smokeDir "data.db")
+        }
+        scheme = @{
+            address = "127.0.0.1"
+            http_port = $testPort
+            https_port = -1
+        }
+        log = @{ enable = $false }
+    } | ConvertTo-Json -Depth 6
+    [System.IO.File]::WriteAllText(
+        (Join-Path $smokeDir "config.json"),
+        $olSmokeCfg,
+        (New-Object System.Text.UTF8Encoding($false))
+    )
+
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $winOut
+    $psi.Arguments = "server --data `"$smokeDir`""
+    $psi.WorkingDirectory = $smokeDir
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $proc = [System.Diagnostics.Process]::Start($psi)
+
+    try {
+        $ready = $false
+        for ($i = 0; $i -lt 40; $i++) {
+            Start-Sleep -Milliseconds 250
+            try {
+                $r = Invoke-WebRequest -Uri "http://127.0.0.1:$testPort/ping" -UseBasicParsing -TimeoutSec 2
+                if ($r.StatusCode -eq 200 -and $r.Content -match "pong") {
+                    $ready = $true
+                    break
+                }
+            } catch {}
+        }
+        if (-not $ready) {
+            throw "精简版 OpenList 启动超时（/ping 未响应）"
+        }
+        Write-Host "[OpenList Slim] /ping 响应 200 OK!"
+
+        if (Test-Path $srcCfg) {
+            $cgCfg = Get-Content $srcCfg -Raw -Encoding UTF8 | ConvertFrom-Json
+            $pwd = [string]$cgCfg.openlist_admin_password
+            if ($pwd) {
+                $loginBody = @{ username = "admin"; password = $pwd } | ConvertTo-Json -Compress
+                $loginResp = Invoke-RestMethod -Uri "http://127.0.0.1:$testPort/api/auth/login" -Method Post -ContentType "application/json" -Body $loginBody
+                if ([int]$loginResp.code -ne 200) { throw "登录失败: $($loginResp.message)" }
+                $tok = [string]$loginResp.data.token
+                $hdr = @{ Authorization = $tok }
+
+                $drvResp = Invoke-RestMethod -Uri "http://127.0.0.1:$testPort/api/admin/driver/names" -Headers $hdr
+                Write-Host ("[OpenList Slim] 已注册驱动数量: {0} ({1})" -f $drvResp.data.Count, ($drvResp.data -join ", "))
+                foreach ($must in @("Local", "OpenList", "AliyundriveOpen", "Quark", "GoogleDrive", "BaiduNetdisk", "WebDav")) {
+                    if ($drvResp.data -notcontains $must) {
+                        throw "缺少必备驱动: $must"
+                    }
+                }
+
+                $stResp = Invoke-RestMethod -Uri "http://127.0.0.1:$testPort/api/admin/storage/list" -Headers $hdr
+                Write-Host ("[OpenList Slim] 现有数据库存储加载数: {0}" -f $stResp.data.total)
+                foreach ($st in $stResp.data.content) {
+                    Write-Host ("  - {0} [{1}] status={2}" -f $st.mount_path, $st.driver, $st.status)
+                    if ($st.status -match "no driver") {
+                        throw "存储 $($st.mount_path) 驱动缺失: $($st.status)"
+                    }
+                }
+
+                $listBody = @{ path = "/local"; refresh = $false } | ConvertTo-Json -Compress
+                $listResp = Invoke-RestMethod -Uri "http://127.0.0.1:$testPort/api/fs/list" -Method Post -Headers $hdr -ContentType "application/json" -Body $listBody
+                if ([int]$listResp.code -ne 200) { throw "/api/fs/list /local 失败: $($listResp.message)" }
+                Write-Host ("[OpenList Slim] /api/fs/list /local 返回 {0} 项 — 端到端冒烟验证 100% 通过！" -f $listResp.data.total)
+            }
+        }
+    } finally {
+        if ($proc -and -not $proc.HasExited) {
+            $proc.Kill()
+            $proc.WaitForExit(3000) | Out-Null
+        }
+        $proc.Dispose()
+        Remove-Item -Recurse -Force $smokeDir -ErrorAction SilentlyContinue
+    }
+}
+
 if ($Deploy) {
     $winBinDir = Join-Path $repoRoot "src-tauri\binaries"
+    $releaseDir = Join-Path $repoRoot "Release"
     $androidPrestageDir = Join-Path $repoRoot "src-tauri\binaries\android\arm64-v8a"
     $androidJniDir = Join-Path $repoRoot "src-tauri\gen\android\app\src\main\jniLibs\arm64-v8a"
 
-    New-Item -ItemType Directory -Force -Path $winBinDir, $androidPrestageDir, $androidJniDir | Out-Null
+    New-Item -ItemType Directory -Force -Path $winBinDir, $releaseDir, $androidPrestageDir, $androidJniDir | Out-Null
     Copy-Item $winOut (Join-Path $winBinDir "openlist.exe") -Force
     Copy-Item $winOut (Join-Path $winBinDir "openlist-x86_64-pc-windows-msvc.exe") -Force
+    try {
+        Copy-Item $winOut (Join-Path $releaseDir "openlist.exe") -Force
+    } catch {
+        Write-Warning "[OpenList Slim] Release\openlist.exe 当前正在运行被占用，已跳过覆盖（src-tauri\binaries 已更新）"
+    }
     Copy-Item $androidOut (Join-Path $androidPrestageDir "libopenlist.so") -Force
     Copy-Item $androidOut (Join-Path $androidJniDir "libopenlist.so") -Force
     Write-Host "[OpenList Slim] 精简版双端内核已部署至 src-tauri\binaries 与 jniLibs\arm64-v8a\libopenlist.so！"

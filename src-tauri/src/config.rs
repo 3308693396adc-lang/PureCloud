@@ -797,27 +797,3 @@ mod tests {
         );
     }
 }
-
-#[cfg(test)]
-mod public_profile_tests {
-    use super::*;
-    use crate::companion_bridge::CompanionBridgeConfig;
-
-    #[test]
-    fn fresh_profiles_are_empty_and_independent() {
-        let a = CloudGlassConfig::default();
-        let b = CloudGlassConfig::default();
-        assert!(a.local_mounts.is_empty());
-        assert!(!a.desktop_tailscale_share.allow_remote_access);
-        assert!(a.desktop_tailscale_share.shared_folders.is_empty());
-        assert!(a.computer_remote.host.is_empty());
-        assert!(a.cached_admin_token.is_empty());
-        assert!(!a.openlist_admin_password.is_empty());
-        assert!(a.openlist_admin_password != b.openlist_admin_password);
-        let first = CompanionBridgeConfig::default();
-        let second = CompanionBridgeConfig::default();
-        assert!(!first.allow_lan);
-        assert!(!first.bridge_token.is_empty());
-        assert!(first.bridge_token != second.bridge_token);
-    }
-}

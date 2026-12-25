@@ -25,37 +25,16 @@ src-tauri/gen/android/app/src/main/jniLibs/
 
 # --- 运行态数据、网盘挂载数据库与发布产物（仅保留 Release/*.md 公开文档） ---
 /data/
-/Release/
-/out/
-/src-tauri/gen/schemas/
-**/video_cookies.txt
-**/baidu_auth.json
-**/data.db.*
-**/db_backups/
-**/cloudglass_config.json.*
-**/companion_bridge.json.*
-**/tsnet_state/
-**/webview2/
-**/*.presync
-**/*.sqlite*
-**/*.bak
-**/*.dump
-**/*.dmp
-**/*.pdb
-**/*.zip
-**/*.exe
-**/*.so
-**/*.dll
-**/__pycache__/
-**/*.pyc
+/Release/*
+!/Release/*.md
+!/Release/build_history.json
+!/release/build_history.json
 
 # --- 私钥、签名证书、加密凭据、Cookie/Token 与运行态数据库（全局红线） ---
 **/*.cgvault
 **/*.jks
 **/*.keystore
 **/*.p12
-**/*.p8
-**/*.pkcs12
 **/*.pfx
 **/*.pem
 **/*.key
@@ -67,7 +46,6 @@ src-tauri/gen/android/app/src/main/jniLibs/
 **/*.vault.enc
 **/key.properties
 **/keystore.properties
-**/signing.properties
 **/local.properties
 **/deepseek.key
 **/cloudglass_config.json

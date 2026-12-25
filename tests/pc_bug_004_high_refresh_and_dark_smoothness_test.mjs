@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-// 兼容 测试工作区 (subst 虚拟盘) 与物理路径 C:\Fixture 下 pnpm 符号链接解析
+// 兼容 W:\PureCloud (subst 虚拟盘) 与物理路径 F:\Pure series\PureCloud 下 pnpm 符号链接解析
 function resolveRepoRoot() {
   const localCandidate = path.resolve(__dirname, "..");
   const pnpmMarker = path.join(localCandidate, "node_modules", ".pnpm");
@@ -195,7 +195,7 @@ function buildHarnessPlugin() {
             port: 5244,
             base_url: "http://127.0.0.1:5244",
             binary_path: "",
-            data_dir: "C:\\\\Fixture\\\\data",
+            data_dir: "F:\\\\Pure series\\\\PureCloud\\\\Release\\\\data",
             bin_dir: "",
             temp_dir: "",
             webview_dir: "",

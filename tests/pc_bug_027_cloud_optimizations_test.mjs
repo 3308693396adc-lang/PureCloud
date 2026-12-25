@@ -236,7 +236,7 @@ function buildHarnessPlugin() {
             tailscale_running: true,
             tailscale_state: "running",
             self_hostname: "purecloud-desktop",
-            self_ip: "100.64.0.70",
+            self_ip: "100.74.84.104",
             tailnet_name: "demo@example.com",
             auth_url: "",
             mode: "tailscale",

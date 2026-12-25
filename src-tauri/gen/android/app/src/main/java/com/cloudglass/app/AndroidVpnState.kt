@@ -212,21 +212,37 @@ internal object AndroidVpnState {
         }
     }
 
+    @Volatile
+    private var lastActiveAtMs: Long = 0L
+    private const val VPN_DROP_DEBOUNCE_MS: Long = 6_000L
+
     // Activity 和前台 Service 共用同一把锁，原子替换避免 Rust 读到截断的空文件。
+    // 当系统 VPN 从活跃转为不活跃（例如切换节点或 Wi-Fi/5G 切换瞬间重建 TUN）时，
+    // 采用 6 秒时间戳防抖（不受多目录双写调用次数影响），彻底避免瞬时闪断误触发 Google Drive 停用。
     @Synchronized
     fun refresh(context: Context, dataDir: File): Boolean {
-        val active = isActive(context)
+        val nowMs = System.currentTimeMillis()
+        val rawActive = isActive(context)
+        val effectiveActive = if (rawActive) {
+            lastActiveAtMs = nowMs
+            true
+        } else if (lastActiveAtMs > 0L && (nowMs - lastActiveAtMs) < VPN_DROP_DEBOUNCE_MS) {
+            true
+        } else {
+            lastActiveAtMs = 0L
+            false
+        }
         val marker = AtomicFile(File(dataDir, "android_vpn_active.txt"))
         var output: java.io.FileOutputStream? = null
         try {
             dataDir.mkdirs()
             output = marker.startWrite()
-            output.write(if (active) '1'.code else '0'.code)
+            output.write(if (effectiveActive) '1'.code else '0'.code)
             marker.finishWrite(output)
         } catch (_: Exception) {
             if (output != null) marker.failWrite(output)
         }
         writeNetInterfacesSnapshot(context, dataDir)
-        return active
+        return effectiveActive
     }
 }

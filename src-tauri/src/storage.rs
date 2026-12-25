@@ -67,6 +67,56 @@ fn default_show_on_home() -> bool {
     true
 }
 
+/// 识别 OpenList 存储 `status` 字符串是否代表底层网络/代理/TLS 传输瞬断（例如请求 `oauth2/v4/token` 时发生的 `dial tcp` / `i/o timeout` / `EOF`）
+pub fn is_storage_network_transport_error(status: &str) -> bool {
+    let lower = status.trim().to_ascii_lowercase();
+    if lower.is_empty() || lower == "work" {
+        return false;
+    }
+    // 若服务端已明确返回 OAuth/HTTP 鉴权拒绝错误，则属于凭证失效而非传输层瞬断
+    if [
+        "invalid_grant",
+        "unauthorized",
+        "unauthenticated",
+        "revoked",
+        "forbidden",
+        "401",
+        "403",
+        "cookie",
+        "__puus",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+    {
+        return false;
+    }
+    [
+        "dial tcp",
+        "i/o timeout",
+        "context deadline exceeded",
+        "tls handshake timeout",
+        "client.timeout",
+        "unexpected eof",
+        ": eof",
+        "connection refused",
+        "connection reset",
+        "connection aborted",
+        "connection timed out",
+        "connection closed",
+        "broken pipe",
+        "no such host",
+        "proxyconnect",
+        "network is unreachable",
+        "host is unreachable",
+        "connectex",
+        "wsarecv",
+        "wsasend",
+        "socks",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+}
+
 /// 识别 OpenList 存储 `status` 字符串是否代表 Cookie / RefreshToken 过期或鉴权失效
 pub fn is_storage_auth_expired_status(status: &str, disabled: bool) -> bool {
     if disabled {
@@ -74,6 +124,10 @@ pub fn is_storage_auth_expired_status(status: &str, disabled: bool) -> bool {
     }
     let trimmed = status.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("work") {
+        return false;
+    }
+    // 先排除请求 oauth2/v4/token 时发生的底层 TCP/TLS/代理超时，避免因 URL 含 `oauth` / `token` 被误判为凭证失效
+    if is_storage_network_transport_error(trimmed) {
         return false;
     }
     let lower = trimmed.to_ascii_lowercase();
@@ -102,12 +156,35 @@ pub fn is_storage_auth_expired_status(status: &str, disabled: bool) -> bool {
 
 /// 生成面向用户的可读挂载状态说明，禁止吞掉底层真实报错
 pub fn describe_storage_status(status: &str, disabled: bool) -> String {
+    describe_storage_status_for_kind(&CloudDriveKind::Other, status, disabled)
+}
+
+/// 结合网盘类型生成更精准的状态诊断说明（重点解释 Google Drive 7 天 Testing `invalid_grant` 与网络波动自动重连）
+pub fn describe_storage_status_for_kind(
+    kind: &CloudDriveKind,
+    status: &str,
+    disabled: bool,
+) -> String {
     if disabled {
         return "已暂停".to_string();
     }
     let trimmed = status.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("work") {
         return "已连接".to_string();
+    }
+    if *kind == CloudDriveKind::Gdrive {
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.contains("invalid_grant")
+            || lower.contains("revoked")
+            || (lower.contains("token") && lower.contains("expired"))
+        {
+            return format!(
+                "Google 授权令牌已过期（{trimmed}）：若 Google Cloud 项目的「OAuth 同意屏幕 / Audience」处于「测试 (Testing)」状态，Google 会强制每 7 天吊销令牌。将其发布为生产环境后点击「一键续签」即可长期挂载"
+            );
+        }
+        if !is_storage_auth_expired_status(trimmed, false) {
+            return format!("网络波动暂时断连，VPN/代理稳定后将自动重连恢复（{trimmed}）");
+        }
     }
     if is_storage_auth_expired_status(trimmed, false) {
         return format!("登录凭证已失效或过期，请重新扫码或更新令牌（{trimmed}）");
@@ -250,6 +327,18 @@ pub struct GoogleLoopbackPollResult {
     pub message: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GoogleDriveReauthStartResult {
+    pub drive_id: i64,
+    pub mount_path: String,
+    pub remark: String,
+    /// "loopback" | "online_api"
+    pub mode: String,
+    pub session: Option<GoogleLoopbackStartResult>,
+    pub online_token_url: Option<String>,
+    pub message: String,
+}
+
 struct GoogleLoopbackEntry {
     poll: GoogleLoopbackPollResult,
     cancel_tx: Option<oneshot::Sender<()>>,
@@ -307,7 +396,7 @@ fn parse_storage_item(item: &Value) -> Option<MountedDriveSummary> {
     let kind = CloudDriveKind::from_driver_or_path(&driver, &mount_path);
 
     let auth_expired = is_storage_auth_expired_status(&status, disabled);
-    let status_message = describe_storage_status(&status, disabled);
+    let status_message = describe_storage_status_for_kind(&kind, &status, disabled);
 
     Some(MountedDriveSummary {
         id,
@@ -831,7 +920,7 @@ pub async fn mount_google_drive(
     });
 
     let order = resolve_stable_storage_order(client, base_url, token, &mount_path, 3).await;
-    upsert_storage_record(
+    let mounted = upsert_storage_record(
         client,
         base_url,
         token,
@@ -843,7 +932,240 @@ pub async fn mount_google_drive(
         "native_proxy",
         addition,
     )
-    .await
+    .await?;
+    crate::cloud_export::invalidate_gdrive_token_cache(&mounted.mount_path);
+    Ok(mounted)
+}
+
+/// 读取指定 Google Drive 挂载项既有配置并在 Rust 内核直接发起一键原地续签（复用已保存 Client ID/Secret，绝不向前端暴露明文 Secret）
+pub async fn start_google_drive_reauth(
+    client: &reqwest::Client,
+    base_url: &str,
+    token: &str,
+    drive_id: i64,
+    effective_proxy: Option<String>,
+) -> Result<GoogleDriveReauthStartResult, String> {
+    let list_url = format!("{base_url}/api/admin/storage/list?page=1&per_page=100");
+    let resp = client
+        .get(&list_url)
+        .header("Authorization", token)
+        .send()
+        .await
+        .map_err(|e| format!("读取已挂载网盘列表失败: {e}"))?;
+    let body: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("解析已挂载网盘列表失败: {e}"))?;
+    let code = body.get("code").and_then(|v| v.as_i64()).unwrap_or(500);
+    if code != 200 {
+        let msg = body
+            .get("message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("未知错误");
+        return Err(format!("读取网盘列表失败 ({code}): {msg}"));
+    }
+
+    let raw_items = body
+        .pointer("/data/content")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let target_raw = raw_items
+        .into_iter()
+        .find(|item| item.get("id").and_then(|v| v.as_i64()) == Some(drive_id))
+        .ok_or_else(|| format!("未找到编号为 {drive_id} 的 Google Drive 挂载记录"))?;
+
+    let mount_path = target_raw
+        .get("mount_path")
+        .and_then(|v| v.as_str())
+        .unwrap_or("/gdrive")
+        .trim()
+        .to_string();
+    let driver = target_raw
+        .get("driver")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let kind = CloudDriveKind::from_driver_or_path(driver, &mount_path);
+    if kind != CloudDriveKind::Gdrive {
+        return Err(format!("挂载项 `{mount_path}` 不是 Google Drive，不支持此续签流程"));
+    }
+    let remark = target_raw
+        .get("remark")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let addition_raw = target_raw
+        .get("addition")
+        .and_then(|v| v.as_str())
+        .unwrap_or("{}");
+    let addition: Value = serde_json::from_str(addition_raw).unwrap_or_else(|_| json!({}));
+
+    let client_id = addition
+        .get("client_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let client_secret = addition
+        .get("client_secret")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let use_online_api = addition
+        .get("use_online_api")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    if !client_id.is_empty() && !client_secret.is_empty() {
+        let session =
+            start_google_loopback_session(&client_id, &client_secret, effective_proxy).await?;
+        let display = if remark.is_empty() {
+            mount_path.clone()
+        } else {
+            remark.clone()
+        };
+        return Ok(GoogleDriveReauthStartResult {
+            drive_id,
+            mount_path,
+            remark,
+            mode: "loopback".to_string(),
+            session: Some(session),
+            online_token_url: None,
+            message: format!(
+                "已复用「{display}」已保存的 OAuth 客户端凭据，请在浏览器确认授权以自动原地续签"
+            ),
+        });
+    }
+
+    if use_online_api {
+        return Ok(GoogleDriveReauthStartResult {
+            drive_id,
+            mount_path,
+            remark,
+            mode: "online_api".to_string(),
+            session: None,
+            online_token_url: Some("https://api.oplist.org/".to_string()),
+            message: "该挂载使用在线刷新模式，请在打开的页面获取新的 Google Drive 令牌后粘贴更新".to_string(),
+        });
+    }
+
+    Err("该 Google Drive 挂载未保存 Client ID / Client Secret，请在下方「更新令牌」中补充凭据后重新挂载".to_string())
+}
+
+/// 将新获取的 Refresh Token 原地写回指定 Google Drive 挂载（100% 保留原有 mount_path / remark / client_id / client_secret / order 等配置）
+pub async fn complete_google_drive_reauth(
+    client: &reqwest::Client,
+    base_url: &str,
+    token: &str,
+    drive_id: i64,
+    new_refresh_token: &str,
+) -> Result<MountedDriveSummary, String> {
+    let clean_rt = new_refresh_token.trim();
+    if clean_rt.is_empty() {
+        return Err("新的 Google Refresh Token 不能为空".to_string());
+    }
+
+    let list_url = format!("{base_url}/api/admin/storage/list?page=1&per_page=100");
+    let resp = client
+        .get(&list_url)
+        .header("Authorization", token)
+        .send()
+        .await
+        .map_err(|e| format!("读取已挂载网盘列表失败: {e}"))?;
+    let body: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("解析已挂载网盘列表失败: {e}"))?;
+    let code = body.get("code").and_then(|v| v.as_i64()).unwrap_or(500);
+    if code != 200 {
+        let msg = body
+            .get("message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("未知错误");
+        return Err(format!("读取网盘列表失败 ({code}): {msg}"));
+    }
+
+    let raw_items = body
+        .pointer("/data/content")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let target_raw = raw_items
+        .into_iter()
+        .find(|item| item.get("id").and_then(|v| v.as_i64()) == Some(drive_id))
+        .ok_or_else(|| format!("未找到编号为 {drive_id} 的 Google Drive 挂载记录"))?;
+
+    let mount_path = target_raw
+        .get("mount_path")
+        .and_then(|v| v.as_str())
+        .unwrap_or("/gdrive")
+        .trim()
+        .to_string();
+    let driver = target_raw
+        .get("driver")
+        .and_then(|v| v.as_str())
+        .unwrap_or("GoogleDrive")
+        .to_string();
+    let kind = CloudDriveKind::from_driver_or_path(&driver, &mount_path);
+    if kind != CloudDriveKind::Gdrive {
+        return Err(format!("挂载项 `{mount_path}` 不是 Google Drive"));
+    }
+
+    let addition_raw = target_raw
+        .get("addition")
+        .and_then(|v| v.as_str())
+        .unwrap_or("{}");
+    let mut addition: Value = serde_json::from_str(addition_raw).unwrap_or_else(|_| json!({}));
+    if let Some(obj) = addition.as_object_mut() {
+        obj.insert("refresh_token".to_string(), json!(clean_rt));
+    }
+    let addition_str =
+        serde_json::to_string(&addition).map_err(|e| format!("序列化驱动参数失败: {e}"))?;
+
+    let mut payload_dis = target_raw.clone();
+    if let Some(obj) = payload_dis.as_object_mut() {
+        obj.insert("addition".to_string(), json!(addition_str));
+        obj.insert("disabled".to_string(), json!(true));
+        obj.remove("status");
+        obj.remove("modified");
+    }
+
+    let update_endpoint = format!("{base_url}/api/admin/storage/update");
+    let create_endpoint = format!("{base_url}/api/admin/storage/create");
+
+    // 先以 disabled=true 写库落盘新令牌，再热启用触发 OpenList 使用新令牌重新初始化，规避 UpdateStorage 幽灵态陷阱
+    let step_result: Result<(), String> =
+        match post_storage_api(client, &update_endpoint, token, &payload_dis).await {
+            Ok(()) => toggle_mounted_drive(client, base_url, token, drive_id, true).await,
+            Err((code, msg)) => Err(format!("原地续签写盘失败 ({code}): {msg}")),
+        };
+
+    if let Err(first_err) = step_result {
+        if is_openlist_missing_driver_error(&first_err) {
+            let _ = delete_mounted_drive(client, base_url, token, drive_id).await;
+            let mut payload_new = payload_dis.clone();
+            if let Some(obj) = payload_new.as_object_mut() {
+                obj.remove("id");
+                obj.insert("disabled".to_string(), json!(false));
+            }
+            if let Err((code, msg)) =
+                post_storage_api(client, &create_endpoint, token, &payload_new).await
+            {
+                return Err(format!("原地续签重建失败 ({code}): {msg}"));
+            }
+        } else {
+            return Err(first_err);
+        }
+    }
+
+    crate::cloud_export::invalidate_gdrive_token_cache(&mount_path);
+    let refreshed = list_mounted_drives(client, base_url, token).await?;
+    refreshed
+        .into_iter()
+        .find(|d| d.id == drive_id || d.mount_path.eq_ignore_ascii_case(&mount_path))
+        .ok_or_else(|| "Google Drive 续签已提交，但刷新列表未检索到目标项".to_string())
 }
 
 pub async fn delete_mounted_drive(
@@ -2514,5 +2836,195 @@ mod tests {
         .await
         .unwrap_err();
         assert!(conflict_err.contains("占用"));
+    }
+
+    #[tokio::test]
+    async fn test_pc_bug_034_gdrive_status_diagnostics_and_inplace_reauth_preserves_creds() {
+        let diag_expired =
+            describe_storage_status_for_kind(&CloudDriveKind::Gdrive, "invalid_grant", false);
+        assert!(diag_expired.contains("7 天"));
+        assert!(diag_expired.contains("Testing"));
+        assert!(diag_expired.contains("一键续签"));
+
+        let diag_net = describe_storage_status_for_kind(
+            &CloudDriveKind::Gdrive,
+            "Post https://www.googleapis.com/oauth2/v4/token: dial tcp: i/o timeout",
+            false,
+        );
+        assert!(diag_net.contains("自动重连"));
+
+        struct ReauthMockState {
+            records: Vec<Value>,
+            calls: Vec<(String, Value)>,
+        }
+
+        let state = Arc::new(Mutex::new(ReauthMockState {
+            records: vec![
+                json!({
+                    "id": 15,
+                    "mount_path": "/gdrive166",
+                    "driver": "GoogleDrive",
+                    "remark": "主账号网盘",
+                    "status": "invalid_grant",
+                    "disabled": false,
+                    "order": 3,
+                    "web_proxy": true,
+                    "webdav_policy": "native_proxy",
+                    "addition": "{\"root_folder_id\":\"folder_abc\",\"refresh_token\":\"1//0old_expired\",\"client_id\":\"cid-166.apps.googleusercontent.com\",\"client_secret\":\"fixture-client-secret-166\",\"use_online_api\":false,\"chunk_size\":5}"
+                }),
+                json!({
+                    "id": 16,
+                    "mount_path": "/gdrive_online",
+                    "driver": "GoogleDrive",
+                    "remark": "免建项目盘",
+                    "status": "invalid_grant",
+                    "disabled": false,
+                    "order": 4,
+                    "web_proxy": true,
+                    "webdav_policy": "native_proxy",
+                    "addition": "{\"root_folder_id\":\"root\",\"refresh_token\":\"1//0old_online\",\"client_id\":\"\",\"client_secret\":\"\",\"use_online_api\":true,\"api_url_address\":\"https://api.oplist.org/googleui/renewapi\"}"
+                }),
+            ],
+            calls: vec![],
+        }));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv_state = state.clone();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let st = srv_state.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 32768];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let first = req.lines().next().unwrap_or("");
+                    let path = first.split_whitespace().nth(1).unwrap_or("/");
+                    let body_str = req.split("\r\n\r\n").nth(1).unwrap_or("");
+                    let body_json: Value =
+                        serde_json::from_str(body_str).unwrap_or_else(|_| json!({}));
+
+                    let resp_json = {
+                        let mut g = st.lock().await;
+                        if path.starts_with("/api/admin/storage/list") {
+                            json!({
+                                "code": 200,
+                                "message": "success",
+                                "data": { "content": g.records.clone() }
+                            })
+                        } else if path.starts_with("/api/admin/storage/update") {
+                            g.calls.push(("update".to_string(), body_json.clone()));
+                            let id = body_json.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
+                            if let Some(rec) = g
+                                .records
+                                .iter_mut()
+                                .find(|r| r.get("id").and_then(|v| v.as_i64()) == Some(id))
+                            {
+                                *rec = body_json.clone();
+                                if let Some(o) = rec.as_object_mut() {
+                                    o.insert("status".to_string(), json!("disabled"));
+                                }
+                            }
+                            json!({ "code": 200, "message": "success", "data": null })
+                        } else if path.starts_with("/api/admin/storage/enable") {
+                            let id: i64 = path
+                                .split("id=")
+                                .nth(1)
+                                .and_then(|s| s.parse().ok())
+                                .unwrap_or(0);
+                            g.calls.push(("enable".to_string(), json!({ "id": id })));
+                            if let Some(rec) = g
+                                .records
+                                .iter_mut()
+                                .find(|r| r.get("id").and_then(|v| v.as_i64()) == Some(id))
+                            {
+                                if let Some(o) = rec.as_object_mut() {
+                                    o.insert("disabled".to_string(), json!(false));
+                                    o.insert("status".to_string(), json!("work"));
+                                }
+                            }
+                            json!({ "code": 200, "message": "success", "data": null })
+                        } else {
+                            json!({ "code": 404, "message": "not found" })
+                        }
+                    };
+
+                    let bytes = serde_json::to_vec(&resp_json).unwrap();
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        bytes.len()
+                    );
+                    let _ = sock.write_all(header.as_bytes()).await;
+                    let _ = sock.write_all(&bytes).await;
+                });
+            }
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let base_url = format!("http://{addr}");
+
+        // 1. 自有客户端挂载发起一键续签：复用既有 Client ID/Secret，且绝不向前端暴露明文 Client Secret
+        let start_res = start_google_drive_reauth(&client, &base_url, "tk", 15, None)
+            .await
+            .expect("loopback reauth start should succeed");
+        assert_eq!(start_res.mode, "loopback");
+        assert_eq!(start_res.mount_path, "/gdrive166");
+        let sess = start_res.session.as_ref().expect("should return loopback session");
+        assert!(sess.auth_url.contains("cid-166.apps.googleusercontent.com"));
+        let serialized_start = serde_json::to_string(&start_res).unwrap();
+        assert!(
+            !serialized_start.contains("fixture-client-secret-166"),
+            "返回给前端的续签对象绝不允许泄漏 client_secret"
+        );
+        let _ = cancel_google_loopback_session(&sess.session_id).await;
+
+        // 2. 在线 API 模式发起续签应返回 online_api 指引
+        let start_online = start_google_drive_reauth(&client, &base_url, "tk", 16, None)
+            .await
+            .expect("online api reauth start should succeed");
+        assert_eq!(start_online.mode, "online_api");
+        assert!(start_online.session.is_none());
+        assert_eq!(
+            start_online.online_token_url.as_deref(),
+            Some("https://api.oplist.org/")
+        );
+
+        // 3. 完成原地续签：替换 refresh_token，100% 保留原有 client_id/client_secret/root_folder_id/remark/mount_path
+        let updated = complete_google_drive_reauth(
+            &client,
+            &base_url,
+            "tk",
+            15,
+            "1//0fresh_prod_token_permanent",
+        )
+        .await
+        .expect("complete reauth should succeed");
+        assert_eq!(updated.id, 15);
+        assert_eq!(updated.mount_path, "/gdrive166");
+        assert_eq!(updated.remark, "主账号网盘");
+        assert_eq!(updated.status, "work");
+        assert!(!updated.disabled);
+
+        let g = state.lock().await;
+        let call_names: Vec<&str> = g.calls.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(call_names, vec!["update", "enable"]);
+        let add_str = g.records[0]["addition"].as_str().unwrap_or("{}");
+        let add_val: Value = serde_json::from_str(add_str).unwrap();
+        assert_eq!(
+            add_val["refresh_token"].as_str(),
+            Some("1//0fresh_prod_token_permanent")
+        );
+        assert_eq!(
+            add_val["client_id"].as_str(),
+            Some("cid-166.apps.googleusercontent.com")
+        );
+        assert_eq!(
+            add_val["client_secret"].as_str(),
+            Some("fixture-client-secret-166")
+        );
+        assert_eq!(add_val["root_folder_id"].as_str(), Some("folder_abc"));
     }
 }

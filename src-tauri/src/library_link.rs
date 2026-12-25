@@ -33,8 +33,6 @@ pub struct Link {
     pairing: Mutex<()>,
     app_handle: Mutex<Option<tauri::AppHandle>>,
     ts_secret: Mutex<String>,
-    library_session: Mutex<Option<String>>,
-    vault_permission: Mutex<Option<(std::net::IpAddr, std::time::Instant)>>,
     trusted_pending: Mutex<HashMap<String, oneshot::Sender<Value>>>,
 }
 #[derive(Clone)]
@@ -589,20 +587,52 @@ pub async fn library_exchange(state: State<'_, AppState>, payload: Value) -> Res
         return Err(INVALID.into());
     }
 
-    let peer = link.ts_peer.lock().await.clone();
-    if let Some(ts_peer) = peer {
-        if !link.library_allowed(&ts_peer.ip).await {
-            return Err("请先在两台设备上确认同步".into());
+    if let Some(ts_peer) = link.ts_peer.lock().await.clone() {
+        let deadline = match payload["kind"].as_str() {
+            Some("ping") => 12,
+            Some("sync") => 30,
+            _ => 138,
+        };
+        let first = send_trusted_via_tsbridge(
+            &ts_peer,
+            UNIFIED_LIBRARY_ROUTE,
+            false,
+            Some(&payload),
+            deadline,
+        )
+        .await;
+        if first.is_ok() {
+            return first;
         }
+        if let Some(rediscovered) = rediscover_online_ts_peer(&state, &link).await {
+            return send_trusted_via_tsbridge(
+                &rediscovered,
+                UNIFIED_LIBRARY_ROUTE,
+                false,
+                Some(&payload),
+                deadline,
+            )
+            .await;
+        }
+        return first;
+    }
+
+    if let Some(discovered) = rediscover_online_ts_peer(&state, &link).await {
         let deadline = match payload["kind"].as_str() {
             Some("ping") => 12,
             Some("sync") => 30,
             _ => 138,
         };
         return send_trusted_via_tsbridge(
-            &ts_peer, UNIFIED_LIBRARY_ROUTE, false, Some(&payload), deadline,
-        ).await;
+            &discovered,
+            UNIFIED_LIBRARY_ROUTE,
+            false,
+            Some(&payload),
+            deadline,
+        )
+        .await;
     }
+
     Err(INVALID.into())
 }
 
@@ -626,29 +656,6 @@ pub async fn library_reply(
 }
 
 impl Link {
-    pub(crate) async fn clear_vault_permission(&self) {
-        self.vault_permission.lock().await.take();
-        self.library_session.lock().await.take();
-        self.set_ts_peer(None).await;
-    }
-
-    pub(crate) async fn library_allowed(&self, ip: &str) -> bool {
-        !ip.is_empty() && self.library_session.lock().await.as_deref() == Some(ip)
-    }
-
-    pub(crate) async fn take_vault_permission(&self, remote: &str) -> bool {
-        let Ok(peer) = remote.parse::<std::net::IpAddr>() else { return false; };
-        let mut grant = self.vault_permission.lock().await;
-        if grant.as_ref().is_some_and(|(ip, deadline)| {
-            *ip == peer && std::time::Instant::now() < *deadline
-        }) {
-            grant.take();
-            *self.library_session.lock().await = Some(remote.to_owned());
-            return true;
-        }
-        false
-    }
-
     pub async fn set_app(&self, app: tauri::AppHandle) {
         *self.app_handle.lock().await = Some(app);
     }
@@ -664,6 +671,10 @@ impl Link {
 
     pub async fn set_ts_peer(&self, peer: Option<TailscalePeer>) {
         *self.ts_peer.lock().await = peer;
+    }
+
+    pub async fn current_ts_peer(&self) -> Option<TailscalePeer> {
+        self.ts_peer.lock().await.clone()
     }
 
     pub async fn emit_sync_updated(&self) {
@@ -800,7 +811,6 @@ pub struct UnifiedSyncStatusDto {
     pub mode: String,
     pub connected_peer: Option<UnifiedConnectedPeer>,
     pub same_account_peers: Vec<UnifiedPeerSummary>,
-    pub library_authorized: bool,
     pub computer_configured: bool,
     pub computer_host: String,
     pub last_error: String,
@@ -871,6 +881,38 @@ async fn probe_first_matching_peer(
         .map(|peer| probe_unified_hello(control_port, &peer.ip, 5245, &peer.hostname, &peer.os));
     let results = futures_util::future::join_all(futs).await;
     results.into_iter().flatten().next()
+}
+
+async fn rediscover_online_ts_peer(
+    state: &State<'_, AppState>,
+    link: &Link,
+) -> Option<TailscalePeer> {
+    let (proxy, hostname) = {
+        let mgr = state.manager.lock().await;
+        let resolved = crate::proxy::resolve_effective_proxy_with_data_dir(
+            &mgr.config,
+            Some(&mgr.paths.data_dir),
+        );
+        (
+            resolved.effective_proxy,
+            crate::config::normalize_embedded_ts_hostname(
+                &mgr.config.computer_remote.embedded_ts_hostname,
+            ),
+        )
+    };
+    let (ts_status, control_port) = {
+        let mut ts = state.ts_manager.lock().await;
+        let st = ts.get_status(proxy.as_deref(), &hostname, true).await;
+        let cp = ts.control_port();
+        (st, cp)
+    };
+    if !(ts_status.running && ts_status.logged_in && control_port > 0) {
+        return None;
+    }
+    let ranked = rank_same_account_peers(&ts_status.peers, cfg!(target_os = "android"));
+    let found = probe_first_matching_peer(control_port, &ranked).await;
+    link.set_ts_peer(found.clone()).await;
+    found
 }
 
 async fn probe_unified_hello(
@@ -1000,24 +1042,17 @@ pub async fn unified_sync_discover(
     let same_account_peers =
         rank_same_account_peers(&ts_status.peers, cfg!(target_os = "android"));
     let mut connected: Option<TailscalePeer> = None;
+
     if ts_status.running && ts_status.logged_in && control_port > 0 {
-        let allowed = link.library_session.lock().await.clone();
-        let candidates: Vec<_> = same_account_peers.iter()
-            .filter(|p| allowed.as_ref().is_none_or(|ip| ip == &p.ip))
-            .cloned().collect();
-        connected = probe_first_matching_peer(control_port, &candidates).await;
+        connected = probe_first_matching_peer(control_port, &same_account_peers).await;
+        link.set_ts_peer(connected.clone()).await;
     } else {
-        link.clear_vault_permission().await;
+        link.set_ts_peer(None).await;
     }
-    let library_authorized = match connected.as_ref() {
-        Some(peer) => link.library_allowed(&peer.ip).await,
-        None => false,
-    };
-    link.set_ts_peer(if library_authorized { connected.clone() } else { None }).await;
 
     let mode = if link.peer.lock().await.is_some() {
         "peer".to_string()
-    } else if library_authorized {
+    } else if connected.is_some() {
         "tailscale".to_string()
     } else if link.host.lock().await.is_some() {
         "host".to_string()
@@ -1045,32 +1080,10 @@ pub async fn unified_sync_discover(
             drives_count: p.drives_count,
         }),
         same_account_peers,
-        library_authorized,
         computer_configured: !computer_host.is_empty(),
         computer_host,
         last_error: ts_status.last_error,
     })
-}
-
-/// An incoming exchange is authorized for one specific online peer, once.
-/// This approval is never serialized into a profile or synchronized preferences.
-#[tauri::command]
-pub async fn authorize_vault_once(
-    state: State<'_, AppState>,
-    app: tauri::AppHandle,
-    peer_ip: Option<String>,
-) -> Result<(), String> {
-    let link = state.bridge_manager.lock().await.library.clone();
-    link.clear_vault_permission().await;
-    let Some(ip) = peer_ip else { return Ok(()); };
-    let addr = ip.parse::<std::net::IpAddr>().map_err(|_| "无效设备地址")?;
-    let status = unified_sync_discover(state, app).await?;
-    if !status.same_account_peers.iter().any(|p| p.online && p.same_account && p.ip == ip) {
-        return Err("仅可授权已在线的同账号设备".into());
-    }
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    *link.vault_permission.lock().await = Some((addr, deadline));
-    Ok(())
 }
 
 #[tauri::command]
@@ -1084,15 +1097,37 @@ pub async fn unified_sync_pull_all(
     let link = state.bridge_manager.lock().await.library.clone();
     link.set_app(app.clone()).await;
 
-    // Never fall back to a different device after the user has approved one.
-    let ip = peer_ip.filter(|v| !v.is_empty()).ok_or("请先选择同步设备")?;
-    let status = unified_sync_discover(state.clone(), app.clone()).await?;
-    if !status.same_account_peers.iter().any(|p| p.online && p.same_account && p.ip == ip) {
-        return Err("已选择的同账号设备不在线，请重新确认".into());
+    let mut target = link.current_ts_peer().await;
+    if let Some(requested_ip) = peer_ip
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if target
+            .as_ref()
+            .is_none_or(|cur| !cur.ip.eq_ignore_ascii_case(requested_ip))
+        {
+            let control = state.ts_manager.lock().await.control_port();
+            if control > 0 {
+                if let Some(probed) =
+                    probe_unified_hello(control, requested_ip, 5245, requested_ip, "").await
+                {
+                    link.set_ts_peer(Some(probed.clone())).await;
+                    target = Some(probed);
+                }
+            }
+        }
     }
-    let control = state.ts_manager.lock().await.control_port();
-    let peer = probe_unified_hello(control, &ip, 5245, &ip, "").await
-        .filter(|p| p.ip == ip).ok_or("无法确认已选择的设备")?;
+    if target.is_none() {
+        let discovered = unified_sync_discover(state.clone(), app.clone()).await?;
+        if discovered.connected_peer.is_some() {
+            target = link.current_ts_peer().await;
+        }
+    }
+    let Some(peer) = target else {
+        return Err("未找到在线的同账号 PureCloud 设备，请确认两端均已打开 PureCloud 并登录同一 Tailscale 账号".into());
+    };
+
     let (client, base_url, token, data_dir, gdrive_ok, local_prefs, local_ol_port, local_ol_pwd) = {
         let mut mgr = state.manager.lock().await;
         let (c, u, t) = mgr.client_and_credentials().await?;
@@ -1108,7 +1143,7 @@ pub async fn unified_sync_pull_all(
             mgr.config.openlist_admin_password.clone(),
         )
     };
-    let push_vault = if push_local.unwrap_or(false) {
+    let push_vault = if push_local.unwrap_or(true) {
         let computer_access = if cfg!(target_os = "android") {
             None
         } else {
@@ -1216,8 +1251,6 @@ pub async fn unified_sync_pull_all(
         }
     }
 
-    *link.library_session.lock().await = Some(peer.ip.clone());
-    link.set_ts_peer(Some(peer)).await;
     crate::apply_post_sync_side_effects(&app, &state, &report).await;
     Ok(report)
 }
@@ -1466,33 +1499,5 @@ mod tests {
             B64.encode(key)
         ))
         .is_ok());
-    }
-}
-
-#[cfg(test)]
-mod vault_consent_tests {
-    use super::Link;
-    use std::time::{Duration, Instant};
-
-    #[tokio::test]
-    async fn vault_consent_requires_matching_peer_and_expires() {
-        let link = Link::default();
-        let peer = "100.64.0.7";
-        assert!(!link.library_allowed(peer).await);
-        assert!(!link.take_vault_permission(peer).await);
-        let ip = peer.parse().unwrap();
-        *link.vault_permission.lock().await = Some((ip, Instant::now() + Duration::from_secs(60)));
-        assert!(!link.take_vault_permission("100.64.0.8").await);
-        assert!(!link.take_vault_permission("").await);
-        assert!(link.take_vault_permission(peer).await);
-        assert!(link.library_allowed(peer).await);
-        assert!(!link.library_allowed("100.64.0.8").await);
-        assert!(!link.take_vault_permission(peer).await);
-        *link.vault_permission.lock().await = Some((ip, Instant::now()));
-        assert!(!link.take_vault_permission(peer).await);
-        *link.vault_permission.lock().await = Some((ip, Instant::now() + Duration::from_secs(60)));
-        link.clear_vault_permission().await;
-        assert!(!link.library_allowed(peer).await);
-        assert!(!link.take_vault_permission(peer).await);
     }
 }

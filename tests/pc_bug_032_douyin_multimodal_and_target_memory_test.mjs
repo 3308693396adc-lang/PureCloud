@@ -10,24 +10,14 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
 
-function resolveNodeModulesRoot() {
-  for (const candidate of [REPO_ROOT, path.resolve(REPO_ROOT, "..", "..", "source")]) {
-    if (fs.existsSync(path.join(candidate, "node_modules/vite/dist/node/index.js"))) {
-      return candidate;
-    }
-  }
-  return REPO_ROOT;
-}
-
-const NM_ROOT = resolveNodeModulesRoot();
 const { createServer } = await import(
-  pathToFileURL(path.join(NM_ROOT, "node_modules/vite/dist/node/index.js")).href
+  pathToFileURL(path.join(REPO_ROOT, "node_modules/vite/dist/node/index.js")).href
 );
 const { default: react } = await import(
-  pathToFileURL(path.join(NM_ROOT, "node_modules/@vitejs/plugin-react/dist/index.js")).href
+  pathToFileURL(path.join(REPO_ROOT, "node_modules/@vitejs/plugin-react/dist/index.js")).href
 );
 const { default: tailwindcss } = await import(
-  pathToFileURL(path.join(NM_ROOT, "node_modules/@tailwindcss/vite/dist/index.mjs")).href
+  pathToFileURL(path.join(REPO_ROOT, "node_modules/@tailwindcss/vite/dist/index.mjs")).href
 );
 
 function findFreePort() {
@@ -225,18 +215,6 @@ const HARNESS_HTML = `<!doctype html>
           if (cmd === "update_synced_frontend_prefs") {
             return { state: "running" };
           }
-          if (cmd === "check_public_update") {
-            return {
-              state: "available",
-              version: "1.0.1",
-              url: "https://github.com/demo/PureCloud/releases/download/v1.0.1/PureCloud-1.0.1-win64.zip",
-              release_url: "https://github.com/demo/PureCloud/releases/tag/v1.0.1",
-              notes: [
-                "支持抖音多模态图文与视频混合解析并自由勾选保存",
-                "修复链接解析保存路径无法记忆上次目录的问题",
-              ],
-            };
-          }
           return null;
         },
         transformCallback: () => 1,
@@ -253,7 +231,6 @@ import React, { useState } from "react";
 import { createRoot } from "react-dom/client";
 import "/src/styles/index.css";
 import { LinkIngestModal } from "/src/components/Ingest/LinkIngestModal.tsx";
-import { PublicUpdates } from "/src/components/PublicUpdates.tsx";
 import { applySyncedFrontendPrefs } from "/src/library/sync.ts";
 import { loadIngestTargetMemory, mergeIngestTargetMemoryJson } from "/src/utils/ingestTargetMemory.ts";
 import { applyInkColor, applyThemeMode } from "/src/utils/theme.ts";
@@ -288,9 +265,6 @@ function App() {
       onDirectoryMutated: () => {},
       onOpenTransferBasket: () => {},
       onToast: (m) => window.__PC032_TOASTS__.push(m),
-    }),
-    React.createElement(PublicUpdates, {
-      notify: (m) => window.__PC032_TOASTS__.push(m),
     })
   );
 }
@@ -300,7 +274,7 @@ applyInkColor("#4F46E5");
 createRoot(document.getElementById("root")).render(React.createElement(App, null));
 `;
 
-describe("PC-BUG-032 抖音多模态混排解析选择、路径记忆防覆写与更新说明弹窗回归测试", () => {
+describe("PC-BUG-032 抖音多模态混排解析选择与路径记忆防覆写回归测试", () => {
   let viteServer;
   let browserProc;
   let userDataDir;
@@ -417,7 +391,6 @@ describe("PC-BUG-032 抖音多模态混排解析选择、路径记忆防覆写�
         dialog.querySelector('[data-testid="ingest-media-item-image_3"]')?.getAttribute("aria-checked"),
       ];
 
-      // 快捷切到「仅照片」
       dialog.querySelector('[data-testid="ingest-select-only-photos"]').click();
       await wait(60);
       const onlyPhotosChecked = [
@@ -426,7 +399,6 @@ describe("PC-BUG-032 抖音多模态混排解析选择、路径记忆防覆写�
         dialog.querySelector('[data-testid="ingest-media-item-image_3"]')?.getAttribute("aria-checked"),
       ];
 
-      // 快捷切到「仅视频」，再单独勾选第 1 项照片，形成“照片 1 + 视频 2”混选
       dialog.querySelector('[data-testid="ingest-select-only-videos"]').click();
       await wait(60);
       dialog.querySelector('[data-testid="ingest-media-item-image_1"]').click();
@@ -437,7 +409,6 @@ describe("PC-BUG-032 抖音多模态混排解析选择、路径记忆防覆写�
         dialog.querySelector('[data-testid="ingest-media-item-image_3"]')?.getAttribute("aria-checked"),
       ];
 
-      // 取消全选时保存按钮应禁用（全选 -> 取消全选）
       dialog.querySelector('[data-testid="ingest-select-all-media"]').click();
       await wait(40);
       dialog.querySelector('[data-testid="ingest-select-all-media"]').click();
@@ -445,7 +416,6 @@ describe("PC-BUG-032 抖音多模态混排解析选择、路径记忆防覆写�
       const saveBtnDisabledWhenEmpty = [...dialog.querySelectorAll("button")]
         .find((b) => b.textContent?.trim().startsWith("保存"))?.disabled;
 
-      // 重新选中第 1 项照片与第 2 项视频并提交保存
       dialog.querySelector('[data-testid="ingest-media-item-image_1"]').click();
       dialog.querySelector('[data-testid="ingest-media-item-slide_video_2"]').click();
       await wait(60);
@@ -495,13 +465,11 @@ describe("PC-BUG-032 抖音多模态混排解析选择、路径记忆防覆写�
       localStorage.clear();
       window.__PC032_INVOKES__ = [];
 
-      // 预置一条陈旧无时间戳固定路径 /quark
       localStorage.setItem("cg_ingest_last_target_v1", JSON.stringify({ last: "/quark", byKind: { video_url: "/quark" } }));
       window.__PC032_API__.setCurrentPath("/quark");
       window.__PC032_API__.setOpen(true);
       await wait(240);
 
-      // 解析后展开目录选择器，切到 /aliyun -> 收藏 -> 抖音
       const dialog = document.querySelector('[role="dialog"]');
       const textarea = dialog.querySelector("textarea");
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set
@@ -532,7 +500,6 @@ describe("PC-BUG-032 抖音多模态混排解析选择、路径记忆防覆写�
         (x) => x.cmd === "update_synced_frontend_prefs" && String(x.args?.prefs?.cg_ingest_last_target_v1 || "").includes("/aliyun/收藏/抖音")
       );
 
-      // 关闭弹窗后，模拟后端旧快照（无时间戳 / 更旧时间戳）通过 applySyncedFrontendPrefs 反冲
       window.__PC032_API__.setOpen(false);
       await wait(160);
       window.__PC032_API__.applySyncedFrontendPrefs({
@@ -542,7 +509,6 @@ describe("PC-BUG-032 抖音多模态混排解析选择、路径记忆防覆写�
         cg_ingest_last_target_v1: JSON.stringify({ last: "/quark/旧目录", byKind: { video_url: "/quark/旧目录" }, updatedAt: 1000 }),
       });
 
-      // 同时模拟 /aliyun 临时处于 disabled: true 待机态，再次从 /quark 重开弹窗
       window.__PC032_API__.setDrives([
         { id: 1, mount_path: "/quark", driver: "Quark", kind: "quark", status: "work", status_message: "", disabled: false, order: 1, remark: "夸克网盘", show_on_home: true },
         { id: 2, mount_path: "/aliyun", driver: "AliyundriveOpen", kind: "aliyun", status: "standby", status_message: "", disabled: true, order: 2, remark: "阿里云盘", show_on_home: true },
@@ -561,7 +527,6 @@ describe("PC-BUG-032 抖音多模态混排解析选择、路径记忆防覆写�
       await wait(260);
       const reopenedTarget = dialog2.querySelector('[data-testid="ingest-target-dir-input"]')?.value;
 
-      // 确认真正更新时间戳的同步值仍可正常采纳
       const newerTs = (memAfterPick.updatedAt || Date.now()) + 60000;
       window.__PC032_API__.applySyncedFrontendPrefs({
         cg_ingest_last_target_v1: JSON.stringify({ last: "/quark/新同步目录", byKind: { video_url: "/quark/新同步目录" }, updatedAt: newerTs }),
@@ -583,27 +548,16 @@ describe("PC-BUG-032 抖音多模态混排解析选择、路径记忆防覆写�
     assert.equal(res.memAfterNewerSync.last, "/quark/新同步目录", "更新时间戳的新路径应正常合并生效");
   });
 
-  test("3. 更新提醒弹窗清晰展示版本号、改动要点列表且零 backdrop-filter", async () => {
-    const res = await cdp.evalAsync(`(async () => {
-      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-      window.dispatchEvent(new Event("purecloud-check-update"));
-      await wait(240);
-      const banner = document.querySelector('[data-testid="public-update-banner"]');
-      const notesEl = document.querySelector('[data-testid="public-update-notes"]');
-      const bf = banner ? getComputedStyle(banner).backdropFilter : "";
-      return {
-        text: banner?.innerText || "",
-        hasNotes: Boolean(notesEl),
-        hasBlur: Boolean(bf && bf !== "none"),
-      };
-    })()`);
-
-    assert.ok(res.text.includes("PureCloud 1.0.1 已发布"));
-    assert.equal(res.hasNotes, true);
-    assert.ok(res.text.includes("支持抖音多模态图文与视频混合解析并自由勾选保存"));
-    assert.ok(res.text.includes("修复链接解析保存路径无法记忆上次目录的问题"));
-    assert.ok(res.text.includes("更新说明"));
-    assert.equal(res.hasBlur, false);
+  test("3. 版本号一致性：package.json / tauri.conf.json / Cargo.toml 版本号保持一致且 >= 1.0.1", () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"));
+    const tauriConf = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "src-tauri/tauri.conf.json"), "utf8"));
+    const cargoToml = fs.readFileSync(path.join(REPO_ROOT, "src-tauri/Cargo.toml"), "utf8");
+    const verMatch = cargoToml.match(/^version\s*=\s*"(\d+\.\d+\.\d+)"/m);
+    assert.ok(verMatch, "Cargo.toml 必须包含合法语义化版本号");
+    assert.equal(pkg.version, tauriConf.version);
+    assert.equal(pkg.version, verMatch[1]);
+    const [maj, min, pat] = pkg.version.split(".").map(Number);
+    assert.ok(maj > 1 || (maj === 1 && (min > 0 || pat >= 1)), `版本号应 >= 1.0.1，实际: ${pkg.version}`);
     assert.deepEqual(cdp.pageErrors, [], "回归测试全程不应产生页面异常");
   });
 });

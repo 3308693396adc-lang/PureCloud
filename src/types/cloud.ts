@@ -186,6 +186,16 @@ export interface GoogleLoopbackPollResult {
   message: string;
 }
 
+export interface GoogleDriveReauthStartResult {
+  drive_id: number;
+  mount_path: string;
+  remark: string;
+  mode: "loopback" | "online_api" | string;
+  session: GoogleLoopbackStartResult | null;
+  online_token_url: string | null;
+  message: string;
+}
+
 declare global {
   interface Window {
     CloudGlassAndroid?: {
@@ -275,7 +285,6 @@ export interface UnifiedSyncStatusDto {
   mode: string;
   connected_peer: UnifiedConnectedPeer | null;
   same_account_peers: UnifiedPeerSummary[];
-  library_authorized: boolean;
   computer_configured: boolean;
   computer_host: string;
   last_error: string;

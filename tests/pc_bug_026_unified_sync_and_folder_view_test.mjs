@@ -174,7 +174,6 @@ test("PC-BUG-026 同 Tailscale 账号零配对自动发现、免生成设备码�
     },
   };
   const calls = [];
-  let libraryAuthorized = false;
   let replyWaiter = null;
   let listener = null;
   const waitReply = () =>
@@ -201,9 +200,8 @@ test("PC-BUG-026 同 Tailscale 账号零配对自动发现、免生成设备码�
           tailnet_name: "demo@example.com",
           auth_url: "",
           mode: "tailscale",
-          library_authorized: libraryAuthorized,
           connected_peer: {
-            ip: "100.64.0.70",
+            ip: "100.74.84.104",
             port: 5245,
             hostname: "purecloud-desktop",
             os: "windows",
@@ -213,7 +211,7 @@ test("PC-BUG-026 同 Tailscale 账号零配对自动发现、免生成设备码�
           },
           same_account_peers: [],
           computer_configured: true,
-          computer_host: "100.64.0.70",
+          computer_host: "100.74.84.104",
           last_error: "",
         };
       }
@@ -266,19 +264,13 @@ test("PC-BUG-026 同 Tailscale 账号零配对自动发现、免生成设备码�
   });
 
   syncMod.LibrarySync();
-  const visible = await syncMod.discoverUnifiedSync();
-  assert.ok(visible.connected_peer);
-  assert.equal(syncMod.remote(), false);
-  await syncMod.syncNow();
-  assert.ok(!calls.some(c => ["library_exchange", "unified_sync_pull_all"].includes(c.cmd)));
-  libraryAuthorized = true;
   const discovered = await syncMod.discoverUnifiedSync();
   assert.equal(discovered.connected_peer.hostname, "purecloud-desktop");
   assert.equal(syncMod.useLink().mode, "tailscale");
   assert.equal(syncMod.remote(), true);
 
   // 一键拉取全部网盘/登录记录/电脑/外观并串联 View/Read 同步
-  const report = await syncMod.pullAllUnifiedSync("100.64.0.70", true);
+  const report = await syncMod.pullAllUnifiedSync("100.74.84.104", true);
   assert.equal(report.imported_count, 3);
   assert.equal(report.computer_connected, true);
   assert.ok(calls.some((c) => c.cmd === "unified_sync_pull_all"));

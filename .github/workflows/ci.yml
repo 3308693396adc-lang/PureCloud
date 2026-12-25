@@ -1,0 +1,164 @@
+name: PureCloud CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  GOVERNANCE_REPO: ${{ vars.GOVERNANCE_REPO || '' }}
+
+jobs:
+  gate-hygiene:
+    name: gate-hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Check tracked files hygiene & signing secrets
+        run: |
+          python -c "
+          import subprocess, sys, pathlib, re
+          tracked = subprocess.check_output(['git', 'ls-files']).decode().splitlines()
+          bad = [f for f in tracked if f.endswith(('.jks','.keystore','.p12','.pfx','.pem','.key','.dpapi','.db','.sqlite','.apk'))]
+          if bad:
+              print('SENSITIVE TRACKED:', bad); sys.exit(1)
+          gradle = pathlib.Path('src-tauri/gen/android/app/build.gradle.kts').read_text(encoding='utf-8')
+          if re.search(r'(?:storePassword|keyPassword)\s*=\s*\"[^\"]+\"', gradle):
+              print('HARDCODED GRADLE PASSWORD'); sys.exit(1)
+          print('PureCloud hygiene OK')
+          "
+
+  gate-test-integrity:
+    name: gate-test-integrity
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout governance repo (optional read-only token)
+        if: env.GOVERNANCE_REPO != ''
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.GOVERNANCE_REPO }}
+          token: ${{ secrets.GOVERNANCE_READ_TOKEN }}
+          path: .governance
+          persist-credentials: false
+      - name: Checkout PureCloud in the governance layout
+        uses: actions/checkout@v4
+        with:
+          path: .governance/PureCloud
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check WP-00A fail-closed admission source
+        shell: pwsh
+        working-directory: .governance/PureCloud
+        run: ./scripts/check-wp00a-admission.ps1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Test shared-check failure propagation
+        working-directory: .governance/PureCloud
+        run: python -B scripts/test_ci_governance.py
+      - name: Run Slop & Test Quality Guard
+        if: env.GOVERNANCE_REPO != ''
+        run: python -B .governance/PureCloud/scripts/check_ci_governance.py .governance
+      - name: Check Clippy lint lock
+        working-directory: .governance/PureCloud
+        run: |
+          python -c "
+          import pathlib, re, sys
+          cargo = pathlib.Path('src-tauri/Cargo.toml').read_text(encoding='utf-8')
+          for r in ('not_unsafe_ptr_arg_deref','unused_io_amount','if_same_then_else','regex_creation_in_loops'):
+              assert f'{r} = \"deny\"' in cargo, f'Missing clippy deny {r}'
+          print('Clippy lints lock OK')
+          "
+
+  gate-compile-and-unit:
+    name: gate-compile-and-unit
+    runs-on: windows-latest
+    env:
+      PURE_SERIES_GOLDEN_DIR: ${{ github.workspace }}\.governance\contracts\golden_fixtures
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checkout shared Golden fixtures for Rust unit tests
+        if: env.GOVERNANCE_REPO != ''
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.GOVERNANCE_REPO }}
+          token: ${{ secrets.GOVERNANCE_READ_TOKEN }}
+          path: .governance
+          persist-credentials: false
+          sparse-checkout: contracts/golden_fixtures
+      - name: Require shared Golden fixtures
+        shell: pwsh
+        run: |
+          $fixture = Join-Path $env:PURE_SERIES_GOLDEN_DIR '01_pairing_uri_v3.json'
+          if (-not (Test-Path -LiteralPath $fixture -PathType Leaf)) {
+            throw 'Rust tests require the shared Golden fixtures. Check GOVERNANCE_REPO and GOVERNANCE_READ_TOKEN.'
+          }
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "pnpm"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: tsbridge/go.mod
+          cache-dependency-path: tsbridge/go.sum
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Frontend typecheck & production dist build (required before cargo)
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm exec tsc --noEmit
+          pnpm build
+      - name: Rust clippy & unit tests
+        shell: pwsh
+        run: |
+          $env:PURE_SERIES_TEST_FIXTURE_ROOT = Join-Path $env:RUNNER_TEMP ('wp00a-' + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $env:PURE_SERIES_TEST_FIXTURE_ROOT -ErrorAction Stop | Out-Null
+          foreach ($dir in 'bin', 'temp', 'webview2', 'tsnet_state') {
+            New-Item -ItemType Directory -Path (Join-Path $env:PURE_SERIES_TEST_FIXTURE_ROOT "data\$dir") -ErrorAction Stop | Out-Null
+          }
+          cargo clippy --manifest-path src-tauri/Cargo.toml --lib --bins --tests --no-deps
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path src-tauri/Cargo.toml --lib --bins
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Go tsbridge unit tests
+        working-directory: tsbridge
+        run: go test ./...
+
+  gate-sync-contract-golden:
+    name: gate-sync-contract-golden
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checkout governance repo for Golden Fixtures
+        if: env.GOVERNANCE_REPO != ''
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.GOVERNANCE_REPO }}
+          token: ${{ secrets.GOVERNANCE_READ_TOKEN }}
+          path: .governance
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run Rust Golden Contract Producer Tests
+        if: env.GOVERNANCE_REPO != ''
+        env:
+          PURE_SERIES_GOLDEN_DIR: ${{ github.workspace }}\.governance\contracts\golden_fixtures
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+          cargo test --manifest-path src-tauri/Cargo.toml --lib contract_golden_test

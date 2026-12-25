@@ -117,13 +117,7 @@ export function DeviceSyncCard({
   const [notice, setNotice] = useState("");
   const [copied, setCopied] = useState(false);
   const openedAuthUrlRef = useRef("");
-  const [request, setRequest] = useState<{ ip: string; allow: boolean } | null>(null);
-  const [grant, setGrant] = useState<string | null>(null);
-  useEffect(() => {
-    if (!grant) return;
-    const timer = window.setTimeout(() => setGrant(null), 60_000);
-    return () => window.clearTimeout(timer);
-  }, [grant]);
+  const autoSyncedPeerRef = useRef("");
   const mobile = isAndroidBridgeAvailable();
   const defaultHost = mobile ? "purecloud-mobile" : "purecloud-desktop";
 
@@ -220,37 +214,13 @@ export function DeviceSyncCard({
     [connectedPeer?.ip, onToast, onUnifiedSynced],
   );
 
-  const approveSync = async () => {
-    if (!request || busy) return;
-    const { ip, allow } = request;
-    setRequest(null);
-    if (!allow) {
-      await runUnifiedPullAll(ip);
-      return;
-    }
-    setError("");
-    setNotice("");
-    setBusy(true);
-    setGrant(null);
-    try {
-      await invoke("authorize_vault_once", { peerIp: ip });
-      setGrant(ip);
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const revoke = async () => {
-    try {
-      await invoke("authorize_vault_once", { peerIp: null });
-      await discoverUnifiedSync();
-      setGrant(null);
-    } catch (e) {
-      setError(String(e));
-    }
-  };
+  // 登录 Tailscale 并发现同账号 PureCloud 对端后自动触发一次全量同步（涵盖网盘/登录记录/外观/排序/View&Read/电脑直连）
+  useEffect(() => {
+    if (!tsLoggedIn || !connectedPeer?.ip || busy) return;
+    if (autoSyncedPeerRef.current === connectedPeer.ip) return;
+    autoSyncedPeerRef.current = connectedPeer.ip;
+    void runUnifiedPullAll(connectedPeer.ip, false);
+  }, [tsLoggedIn, connectedPeer?.ip, busy, runUnifiedPullAll]);
 
   const handleTailscaleLogin = async () => {
     if (busy) return;
@@ -274,7 +244,7 @@ export function DeviceSyncCard({
         setTsPolling(true);
         const opened = await openExternalBrowser(st.auth_url);
         const msg = opened
-          ? "已打开浏览器，登录同一个 Tailscale 账号并点击 Connect 后返回后选择要同步的设备"
+          ? "已打开浏览器，登录同一个 Tailscale 账号并点击 Connect 后返回即可自动同步"
           : "已复制 Tailscale 登录链接，请在浏览器中打开并登录后返回";
         if (!opened) await copyTextSafe(st.auth_url);
         setNotice(msg);
@@ -297,8 +267,6 @@ export function DeviceSyncCard({
     setBusy(true);
     try {
       await invoke<EmbeddedTailscaleStatusDto>("embedded_tailscale_logout");
-      setRequest(null);
-      setGrant(null);
       setTsPolling(false);
       await refreshUnified();
       const msg = "已退出 Tailscale 账号，可重新绑定其他账号";
@@ -314,7 +282,7 @@ export function DeviceSyncCard({
   const handleSyncAll = async (peerIp?: string) => {
     if (busy) return;
     if (tsLoggedIn && (connectedPeer || peerIp)) {
-      setRequest({ ip: peerIp ?? connectedPeer!.ip, allow: false });
+      await runUnifiedPullAll(peerIp ?? connectedPeer?.ip, false);
       return;
     }
     setError("");
@@ -384,7 +352,7 @@ export function DeviceSyncCard({
         ? `${link.last ? "上次完成 " + new Date(link.last).toLocaleTimeString() + " · " : ""}${
             link.network === "LAN" ? "局域网" : "Tailscale"
           }`
-        : "手机和电脑登录同一 Tailscale 账号后，可选择设备并授权同步";
+        : "手机和电脑登录同一 Tailscale 账号即可自动打通全部同步";
 
   return (
     <section className="cg-card-white space-y-3 rounded-3xl p-4 sm:p-5">
@@ -415,7 +383,7 @@ export function DeviceSyncCard({
             onClick={() => void handleSyncAll()}
           >
             <RefreshCw size={14} className={busy ? "animate-spin" : ""} />
-            {busy ? "同步中" : "选择同步"}
+            {busy ? "同步中" : "一键同步全部"}
           </button>
         ) : manualPaired && (!host || link.last) ? (
           <button
@@ -491,35 +459,6 @@ export function DeviceSyncCard({
         </div>
       )}
 
-      {tsLoggedIn && (
-        <p className="text-xs leading-5">
-          两端确认后才会交换网盘账号和登录信息。先在接收端找到发起设备，点「允许一次」，再于 60 秒内从另一端发起同步。
-        </p>
-      )}
-      {tsLoggedIn && unified?.library_authorized && (
-        <div className="text-xs">
-          本次运行已允许与 {connectedPeer?.hostname} 同步 View 和 Read。
-          <button type="button" className="cg-btn-secondary ml-2" onClick={() => void revoke()}>停止同步</button>
-        </div>
-      )}
-      {tsLoggedIn && grant && !unified?.library_authorized && (
-        <div role="status" className="text-xs">
-          已为 {grant} 授权一次，60 秒内有效，使用后即失效。
-          <button type="button" className="cg-btn-secondary ml-2" onClick={() => void revoke()}>撤销</button>
-        </div>
-      )}
-      {tsLoggedIn && request && (
-        <div role="alert" className="space-y-2 rounded-xl border border-amber-500/40 p-3 text-sm">
-          <p>确认与 {sameAccountPeers.find(p => p.ip === request.ip)?.hostname} ({request.ip}) 双向交换数据？</p>
-          <p>将包含网盘授权、视频和百度登录 Cookie、偏好设置及电脑访问凭据。本次运行期间还会同步 View 和 Read，可随时停止。请只授权你信任的设备。</p>
-          <div className="flex gap-2">
-            <button type="button" className="cg-btn-secondary" onClick={() => setRequest(null)}>取消</button>
-            <button type="button" className="cg-btn-primary" disabled={busy} onClick={() => void approveSync()}>
-              {request.allow ? "允许一次，60 秒有效" : "确认双向同步"}
-            </button>
-          </div>
-        </div>
-      )}
       {/* 状态 B：已登录 Tailscale -> 展示同账号设备列表与快捷切换 */}
       {tsLoggedIn && (
         <div className="space-y-2">
@@ -552,13 +491,6 @@ export function DeviceSyncCard({
                         </div>
                       </div>
                     </div>
-                    {peer.online && (
-                      <button type="button" disabled={busy}
-                        onClick={() => setRequest({ ip: peer.ip, allow: true })}
-                        className="cg-btn-secondary shrink-0 rounded-full px-3 py-1 text-[11px] font-medium">
-                        允许一次
-                      </button>
-                    )}
                     {peer.online && (
                       <button
                         type="button"
@@ -617,7 +549,7 @@ export function DeviceSyncCard({
             <>
               {tsLoggedIn && (
                 <p className="cg-text-muted text-[11px] leading-5">
-                  已启用 Tailscale 设备发现；如需与未登录同一账号的局域网设备配对，可使用设备码或局域网 6 位码：
+                  当前已通过 Tailscale 自动同步；如需与未登录同一账号的局域网设备配对，可使用设备码或局域网 6 位码：
                 </p>
               )}
               <div className="flex flex-wrap gap-2">

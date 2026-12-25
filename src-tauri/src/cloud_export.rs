@@ -2,6 +2,7 @@ use bytes::Bytes;
 use reqwest::Url;
 use serde::Deserialize;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::{OnceLock, Mutex as StdMutex};
 use std::time::{Duration, Instant};
@@ -20,6 +21,31 @@ struct CachedAccessToken {
 fn token_cache() -> &'static StdMutex<HashMap<String, CachedAccessToken>> {
     static CACHE: OnceLock<StdMutex<HashMap<String, CachedAccessToken>>> = OnceLock::new();
     CACHE.get_or_init(|| StdMutex::new(HashMap::new()))
+}
+
+pub(crate) fn refresh_token_fingerprint(refresh_token: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(refresh_token.trim().as_bytes());
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(16);
+    for b in &digest[..8] {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
+}
+
+fn build_token_cache_key(mount_path: &str, refresh_token: &str) -> String {
+    let clean_mp = mount_path.trim().trim_end_matches('/').to_ascii_lowercase();
+    format!("{clean_mp}:{}", refresh_token_fingerprint(refresh_token))
+}
+
+/// 清除指定挂载路径的 Google Access Token 内存缓存（续签、重新挂载或改名后调用）
+pub fn invalidate_gdrive_token_cache(mount_path: &str) {
+    let clean_mp = mount_path.trim().trim_end_matches('/').to_ascii_lowercase();
+    let prefix = format!("{clean_mp}:");
+    if let Ok(mut guard) = token_cache().lock() {
+        guard.retain(|k, _| k != &clean_mp && !k.starts_with(&prefix));
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -380,8 +406,9 @@ pub(crate) async fn obtain_gdrive_access_token(
     g_client: &reqwest::Client,
     creds: &GoogleDriveMountCreds,
 ) -> Result<String, String> {
+    let cache_key = build_token_cache_key(&creds.mount_path, &creds.refresh_token);
     if let Ok(guard) = token_cache().lock() {
-        if let Some(cached) = guard.get(&creds.mount_path) {
+        if let Some(cached) = guard.get(&cache_key) {
             if cached.fetched_at.elapsed() < TOKEN_CACHE_TTL {
                 return Ok(cached.access_token.clone());
             }
@@ -406,16 +433,32 @@ pub(crate) async fn obtain_gdrive_access_token(
             .await
             .map_err(|e| format!("解析 Google OAuth 令牌响应失败: {e}"))?;
 
-        body.get("access_token")
+        if let Some(token) = body
+            .get("access_token")
             .and_then(|v| v.as_str())
-            .map(|s| s.to_string())
-            .ok_or_else(|| format!("Google OAuth 未返回 access_token: {body}"))?
+            .filter(|s| !s.trim().is_empty())
+        {
+            token.to_string()
+        } else {
+            let err_code = body.get("error").and_then(|v| v.as_str()).unwrap_or("");
+            if err_code.eq_ignore_ascii_case("invalid_grant") {
+                return Err(
+                    "Google Drive 刷新令牌已过期或被吊销 (invalid_grant)：若 Google Cloud 项目的「OAuth 同意屏幕 / Audience」处于「测试 (Testing)」状态，Google 会强制每 7 天吊销令牌。请发布为生产环境后在设置中一键续签".to_string(),
+                );
+            }
+            return Err(format!("Google OAuth 未返回 access_token: {body}"));
+        }
     } else if creds.use_online_api && !creds.api_url_address.is_empty() {
+        // 对齐 OpenList google_drive/util.go：在线续签接口使用 GET Query (`refresh_ui` / `server_use` / `driver_txt`)
+        let mut renew_url = Url::parse(&creds.api_url_address)
+            .map_err(|e| format!("在线令牌刷新地址无效 ({}): {e}", creds.api_url_address))?;
+        renew_url
+            .query_pairs_mut()
+            .append_pair("refresh_ui", creds.refresh_token.trim())
+            .append_pair("server_use", "true")
+            .append_pair("driver_txt", "googleui_go");
         let resp = g_client
-            .post(&creds.api_url_address)
-            .json(&serde_json::json!({
-                "refresh_token": creds.refresh_token
-            }))
+            .get(renew_url)
             .send()
             .await
             .map_err(|e| format!("请求在线令牌刷新接口失败: {e}"))?;
@@ -425,15 +468,24 @@ pub(crate) async fn obtain_gdrive_access_token(
             .map_err(|e| format!("解析在线令牌响应失败: {e}"))?;
         body.get("access_token")
             .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
             .map(|s| s.to_string())
-            .ok_or_else(|| format!("在线刷新未返回 access_token: {body}"))?
+            .ok_or_else(|| {
+                let err_txt = body
+                    .get("text")
+                    .or_else(|| body.get("error_description"))
+                    .or_else(|| body.get("error"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("未返回 access_token");
+                format!("在线刷新 Google Drive 令牌失败: {err_txt}")
+            })?
     } else {
         return Err("Google Drive 挂载配置缺少 Client ID / Client Secret，无法导出在线文档".to_string());
     };
 
     if let Ok(mut guard) = token_cache().lock() {
         guard.insert(
-            creds.mount_path.clone(),
+            cache_key,
             CachedAccessToken {
                 access_token: access_token.clone(),
                 fetched_at: Instant::now(),
@@ -995,5 +1047,86 @@ mod tests {
             escape_gdrive_query_literal("Bob's \\ Folder"),
             "Bob\\'s \\\\ Folder"
         );
+    }
+
+    #[tokio::test]
+    async fn test_pc_bug_034_online_renewapi_get_query_and_token_cache_invalidation() {
+        use std::sync::Arc;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+        use tokio::sync::Mutex;
+
+        let requests = Arc::new(Mutex::new(Vec::<String>::new()));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let req_log = requests.clone();
+        tokio::spawn(async move {
+            let mut seq = 0u32;
+            while let Ok((mut sock, _)) = listener.accept().await {
+                seq += 1;
+                let log_ref = req_log.clone();
+                let current_seq = seq;
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let first = req.lines().next().unwrap_or("").to_string();
+                    log_ref.lock().await.push(first);
+                    let body = serde_json::json!({
+                        "access_token": format!("ya29.online_token_{current_seq}"),
+                        "refresh_token": "rt_rotated"
+                    });
+                    let bytes = serde_json::to_vec(&body).unwrap();
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        bytes.len()
+                    );
+                    let _ = sock.write_all(header.as_bytes()).await;
+                    let _ = sock.write_all(&bytes).await;
+                });
+            }
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let mount_path = format!("/gdrive_pc034_cache_{}", std::process::id());
+        invalidate_gdrive_token_cache(&mount_path);
+
+        let creds_a = GoogleDriveMountCreds {
+            mount_path: mount_path.clone(),
+            root_folder_id: "root".to_string(),
+            refresh_token: "rt_token_alpha".to_string(),
+            client_id: String::new(),
+            client_secret: String::new(),
+            use_online_api: true,
+            api_url_address: format!("http://{addr}/googleui/renewapi"),
+        };
+
+        // 1. 首次获取走 GET + OpenList 规范 Query 参数，并写入缓存
+        let t1 = obtain_gdrive_access_token(&client, &creds_a).await.unwrap();
+        assert_eq!(t1, "ya29.online_token_1");
+        let t1_cached = obtain_gdrive_access_token(&client, &creds_a).await.unwrap();
+        assert_eq!(t1_cached, "ya29.online_token_1");
+        assert_eq!(requests.lock().await.len(), 1);
+        let first_req = requests.lock().await[0].clone();
+        assert!(first_req.starts_with("GET /googleui/renewapi?"));
+        assert!(first_req.contains("refresh_ui=rt_token_alpha"));
+        assert!(first_req.contains("server_use=true"));
+        assert!(first_req.contains("driver_txt=googleui_go"));
+
+        // 2. 更换 refresh_token 后绝不能命中旧缓存，必须重新刷新
+        let mut creds_b = creds_a.clone();
+        creds_b.refresh_token = "rt_token_beta".to_string();
+        let t2 = obtain_gdrive_access_token(&client, &creds_b).await.unwrap();
+        assert_eq!(t2, "ya29.online_token_2");
+        assert_eq!(requests.lock().await.len(), 2);
+
+        // 3. 显式失效挂载路径缓存后再次请求必须重新刷新
+        invalidate_gdrive_token_cache(&mount_path);
+        let t3 = obtain_gdrive_access_token(&client, &creds_b).await.unwrap();
+        assert_eq!(t3, "ya29.online_token_3");
+        assert_eq!(requests.lock().await.len(), 3);
     }
 }

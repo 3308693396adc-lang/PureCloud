@@ -191,7 +191,7 @@ const LazyApp = lazy(() => import("/src/App.tsx"));
 const DEFAULT_DRIVES = [
   { id: 1, mount_path: "/quark", driver: "Quark", kind: "quark", status: "work", status_message: "", disabled: false, order: 1, remark: "夸克网盘", show_on_home: true },
   { id: 2, mount_path: "/aliyun", driver: "AliyundriveOpen", kind: "aliyun", status: "work", status_message: "", disabled: false, order: 2, remark: "阿里云盘", show_on_home: true },
-  { id: 3, mount_path: "/gdrive166", driver: "GoogleDrive", kind: "gdrive", status: "work", status_message: "", disabled: false, order: 3, remark: "person@example.invalid", show_on_home: true },
+  { id: 3, mount_path: "/gdrive166", driver: "GoogleDrive", kind: "gdrive", status: "work", status_message: "", disabled: false, order: 3, remark: "1661505617adc@gmail.com", show_on_home: true },
 ];
 
 let dirFailBudget = 0;
@@ -211,7 +211,7 @@ window.__PC029_MOCK_INVOKE__ = async (cmd, args) => {
       base_url: "http://127.0.0.1:5244",
       version: "OpenList v4.2.9",
       app_version: "1.0.0",
-      data_dir: "C:/Fixture/data",
+      data_dir: "F:/Pure series/Release/data",
       pid: 1234,
       ink_color: "#4F46E5",
       theme_mode: "light",
@@ -754,7 +754,7 @@ describe("PC-BUG-029 弹性下拉、传输提速、封面去遮挡、静默重�
       window.__PC029_API__.setCurrentPath("/quark");
       window.__PC029_API__.setDrives([
         { id: 1, mount_path: "/quark", driver: "Quark", kind: "quark", status: "work", status_message: "", disabled: false, order: 1, remark: "夸克网盘", show_on_home: true },
-        { id: 3, mount_path: "/gdrive166", driver: "GoogleDrive", kind: "gdrive", status: "standby", status_message: "", disabled: true, order: 3, remark: "person@example.invalid", show_on_home: true },
+        { id: 3, mount_path: "/gdrive166", driver: "GoogleDrive", kind: "gdrive", status: "standby", status_message: "", disabled: true, order: 3, remark: "1661505617adc@gmail.com", show_on_home: true },
       ]);
       await new Promise((r) => setTimeout(r, 120));
       window.__PC029_API__.setIngestOpen(true);
@@ -807,19 +807,15 @@ describe("PC-BUG-029 弹性下拉、传输提速、封面去遮挡、静默重�
 
   test("4. 问题四：目录连接偶发中断时自动静默退避刷新恢复，全程零错误页且零提示", async () => {
     const silentResult = await cdp.evalAsync(`(async () => {
+      // 只预载模块，仍在下方注入两次失败后挂载，避免 Vite 首次编译占用重试窗口。
       await window.__PC029_API__.loadAppModule();
       window.__PC029_INVOKES__ = [];
       window.__PC029_TOASTS__ = [];
       // 模拟前 2 次 fs_list_dir 均连接中断，第 3 次成功恢复
       window.__PC029_SET_CONFIG__({ dirFailBudget: 2 });
       window.__PC029_API__.setScene("full_app");
-      // 冷启动和后台计时器调度也占时间。等待两次重试实际完成，保留失败上限。
-      const deadline = performance.now() + 8000;
-      while (performance.now() < deadline) {
-        const calls = window.__PC029_INVOKES__.filter((x) => x.cmd === "fs_list_dir");
-        if (calls.length >= 3 && /已恢复目录|演示视频[.]mp4/.test(document.body.innerText)) break;
-        await new Promise((r) => setTimeout(r, 100));
-      }
+      // 等待 2 次静默退避重试完成 (400ms + 900ms + 缓冲)
+      await new Promise((r) => setTimeout(r, 2400));
       const bodyText = document.body.innerText || "";
       const listCalls = window.__PC029_INVOKES__.filter((x) => x.cmd === "fs_list_dir");
       const hasErrorPanel = bodyText.includes("无法打开此目录");

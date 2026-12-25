@@ -540,6 +540,62 @@
   background: var(--cg-panel-body);
 }
 
+/* 设置弹窗稳态实底容器（须置于 .liquid-glass-elevated 与 .cg-panel-* 之后，避免简写 background 重置实底色）：
+   1. 100% 不透明实底垫色 + 光学微晶渐变，杜绝打开/关闭半透明叠影透出首页视频封面；
+   2. 基态永久保持 translate3d(0, 0, 0) 与 isolation: isolate，并用纯 CSS 滑入动画，
+      彻底避免 Framer Motion 在动画落地时写入 transform: none 触发 Android WebView 合成层降级闪穿 */
+@keyframes cgSettingsSheetEnter {
+  from {
+    transform: translate3d(0, 20px, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.cg-settings-sheet {
+  background-color: var(--cg-surface-card-solid);
+  background-image: var(--cg-surface-elevated);
+  border: 0;
+  box-shadow:
+    inset 0 1.5px 0 var(--cg-specular-top),
+    inset 0 -1px 0 var(--cg-refract-bottom),
+    var(--cg-shadow-elevated);
+  isolation: isolate;
+  contain: layout style;
+  transform: translate3d(0, 0, 0);
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .cg-settings-sheet-enter {
+    animation: cgSettingsSheetEnter 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+}
+
+/* 设置弹窗顶栏独立稳态合成层：实底不透底、独立纹理层，彻底根除滚动区重绘或动画收尾时顶栏丢帧穿透 */
+.cg-settings-header {
+  position: relative;
+  z-index: 20;
+  background-color: var(--cg-surface-card-solid);
+  background-image: var(--cg-panel-header);
+  transform: translate3d(0, 0, 0);
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  isolation: isolate;
+}
+
+.cg-settings-body {
+  background-color: var(--cg-surface-card-solid);
+  background-image: var(--cg-panel-body);
+}
+
+.cg-settings-sidebar {
+  background-color: var(--cg-surface-card-solid);
+  background-image: var(--cg-panel-sidebar);
+}
+
 .cg-surface-subtle {
   background: var(--cg-surface-subtle);
 }

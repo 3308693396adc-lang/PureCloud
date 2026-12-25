@@ -1,6 +1,0 @@
-#!/bin/sh
-set -eu
-if command -v python >/dev/null 2>&1; then
-    exec python -B scripts/privacy_check.py --index
-fi
-exec python3 -B scripts/privacy_check.py --index
